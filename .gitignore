@@ -1,0 +1,26 @@
+# 민감 정보 (절대 커밋 금지)
+.env
+
+# 캐시 및 데이터 (용량이 크거나 재생성 가능)
+data/cache/
+__pycache__/
+*.pyc
+*.pyo
+*.pkl
+
+# 결과물 (로컬에서 생성)
+results/
+logs/
+
+# Python 가상환경
+venv/
+.venv/
+env/
+
+# macOS
+.DS_Store
+
+# IDE
+.idea/
+.vscode/
+*.ipynb_checkpoints/

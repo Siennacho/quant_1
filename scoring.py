@@ -1,0 +1,537 @@
+"""
+scoring.py - 3단계: 종목 스코어링 및 매수/매도 신호 생성 모듈
+
+주요 기능:
+  - 각 종목에 4가지 점수 부여 (0~100점)
+    1. 추세 점수   : 정배열, MA 기울기 등
+    2. 안정성 점수 : 변동성, MDD 등
+    3. 모멘텀 점수 : 수익률, MACD 등
+    4. 거래량 점수 : 거래량 증가, OBV 등
+  - 종합 점수 계산 및 랭킹 생성
+  - 매수/매도 신호 생성
+  - 시장 전체 상태 판단 (시장 필터)
+"""
+
+import numpy as np
+import pandas as pd
+from typing import Dict, Optional, Tuple
+import logging
+
+from config import config
+
+logger = logging.getLogger(__name__)
+
+
+class StockScorer:
+    """
+    종목 스코어링 클래스
+
+    사용 예시:
+        scorer = StockScorer()
+        scores = scorer.score_all(universe_data)
+        top_stocks = scorer.get_top_stocks(scores)
+    """
+
+    def __init__(self, cfg=None):
+        self.cfg = cfg or config
+
+    # ──────────────────────────────────────────────────────────
+    # 1. 개별 점수 계산 함수들
+    # ──────────────────────────────────────────────────────────
+
+    def calc_trend_score(self, df: pd.DataFrame) -> float:
+        """
+        추세 점수 계산 (0~100점)
+
+        [점수 기준]
+          - MA 정배열(MA5>MA20>MA60>MA120): +40점
+          - 현재가 > MA20: +20점
+          - MA20 기울기 양수: +20점
+          - MACD > 0: +10점
+          - 볼린저 밴드 중간 위: +10점
+
+        높은 점수 = 강한 상승 추세
+        """
+        if df is None or len(df) < 5:
+            return 0.0
+
+        score = 0.0
+        last = df.iloc[-1]
+
+        # MA 정배열 확인 (가장 중요한 추세 신호)
+        try:
+            ma5_ok = last["MA5"] > last["MA20"] if not pd.isna(last.get("MA5", np.nan)) else False
+            ma20_ok = last["MA20"] > last["MA60"] if not pd.isna(last.get("MA20", np.nan)) else False
+            ma60_ok = last["MA60"] > last["MA120"] if not pd.isna(last.get("MA60", np.nan)) else False
+
+            if ma5_ok and ma20_ok and ma60_ok:
+                score += 40  # 완전한 정배열
+            elif ma20_ok and ma60_ok:
+                score += 25  # 중장기 정배열
+            elif ma20_ok:
+                score += 10  # 단기 정배열
+
+            # 현재가 > MA20
+            if not pd.isna(last.get("MA20", np.nan)) and last["Close"] > last["MA20"]:
+                score += 20
+
+            # MA20 기울기
+            if not pd.isna(last.get("ma20_slope", np.nan)) and last["ma20_slope"] > 0:
+                score += 20
+
+            # MACD 양수 확인
+            if not pd.isna(last.get("macd", np.nan)) and last["macd"] > 0:
+                score += 10
+
+            # 볼린저 밴드 중간 이상
+            if not pd.isna(last.get("bb_pct_b", np.nan)) and last["bb_pct_b"] > 0.5:
+                score += 10
+
+        except (KeyError, TypeError):
+            pass
+
+        return min(score, 100.0)
+
+    def calc_stability_score(self, df: pd.DataFrame) -> float:
+        """
+        안정성 점수 계산 (0~100점)
+
+        [점수 기준]
+          낮은 변동성, 낮은 MDD → 높은 점수
+          변동성이 너무 높으면 급락 위험이 높음
+
+        [주의]
+          변동성이 낮다고 무조건 좋은 건 아님
+          너무 낮으면 유동성이 부족할 수 있음
+        """
+        if df is None or len(df) < 20:
+            return 0.0
+
+        score = 100.0  # 100점에서 깎는 방식
+        last = df.iloc[-1]
+
+        try:
+            # 연 환산 변동성 기준 감점
+            vol = last.get("volatility_annual", np.nan)
+            if not pd.isna(vol):
+                if vol > 0.60:     # 60% 이상 → 매우 위험
+                    score -= 50
+                elif vol > 0.40:   # 40~60% → 위험
+                    score -= 30
+                elif vol > 0.25:   # 25~40% → 주의
+                    score -= 15
+                elif vol > 0.15:   # 15~25% → 보통
+                    score -= 5
+                # 15% 이하 → 안정적 (감점 없음)
+
+            # MDD 기준 감점
+            mdd_col = f"mdd_{self.cfg.feature.mdd_window}d"
+            mdd = last.get(mdd_col, np.nan)
+            if not pd.isna(mdd):
+                mdd_abs = abs(mdd)
+                if mdd_abs > 0.30:     # 30% 이상 낙폭
+                    score -= 30
+                elif mdd_abs > 0.20:   # 20~30% 낙폭
+                    score -= 20
+                elif mdd_abs > 0.10:   # 10~20% 낙폭
+                    score -= 10
+
+        except (KeyError, TypeError):
+            pass
+
+        return max(score, 0.0)
+
+    def calc_momentum_score(self, df: pd.DataFrame) -> float:
+        """
+        모멘텀 점수 계산 (0~100점)
+
+        [점수 기준]
+          60일 수익률, 20일 수익률, RSI 기반 점수 계산
+
+        [주의사항]
+          모멘텀이 너무 높으면(+50% 이상) 이미 과매수 상태일 수 있음
+          RSI 과매수(>75) 구간은 감점
+        """
+        if df is None or len(df) < 60:
+            return 0.0
+
+        score = 50.0  # 기본 50점
+        last = df.iloc[-1]
+
+        try:
+            # 60일 모멘텀 수익률 점수
+            ret_60d = last.get("return_60d", np.nan)
+            if not pd.isna(ret_60d):
+                if ret_60d > 0.30:       # +30% 이상
+                    score += 30
+                elif ret_60d > 0.15:     # +15~30%
+                    score += 20
+                elif ret_60d > 0.05:     # +5~15%
+                    score += 10
+                elif ret_60d > 0:        # 0~5%
+                    score += 5
+                elif ret_60d < -0.20:    # -20% 이하
+                    score -= 30
+                elif ret_60d < -0.10:    # -10~-20%
+                    score -= 20
+                elif ret_60d < 0:        # 0~-10%
+                    score -= 10
+
+            # RSI 점수 조정
+            rsi = last.get("rsi", np.nan)
+            if not pd.isna(rsi):
+                if rsi > 75:         # 과매수 → 감점
+                    score -= 20
+                elif rsi > 65:       # 약간 과매수
+                    score -= 5
+                elif 45 <= rsi <= 65:  # 적정 구간 → 가점
+                    score += 10
+                elif rsi < 30:       # 과매도 → 반등 기대 (약간 가점)
+                    score += 5
+
+            # MACD 히스토그램 방향
+            macd_hist = last.get("macd_histogram", np.nan)
+            if not pd.isna(macd_hist) and macd_hist > 0:
+                score += 10
+
+        except (KeyError, TypeError):
+            pass
+
+        return max(0.0, min(score, 100.0))
+
+    def calc_volume_score(self, df: pd.DataFrame) -> float:
+        """
+        거래량 점수 계산 (0~100점)
+
+        [점수 기준]
+          거래량 비율, OBV 추세, 거래대금 기반 점수
+
+        [의미]
+          가격 상승 + 거래량 증가 = 강한 상승 신호
+          가격 상승 + 거래량 감소 = 약한 신호 (주의)
+        """
+        if df is None or len(df) < 20:
+            return 0.0
+
+        score = 50.0
+        last = df.iloc[-1]
+
+        try:
+            # 거래량 비율 점수
+            vol_ratio = last.get("volume_ratio", np.nan)
+            if not pd.isna(vol_ratio):
+                if vol_ratio > 2.0:      # 평균의 2배 이상
+                    score += 25
+                elif vol_ratio > 1.5:    # 1.5배 이상
+                    score += 15
+                elif vol_ratio > 1.2:    # 1.2배 이상
+                    score += 5
+                elif vol_ratio < 0.5:    # 평균의 절반 이하 (유동성 부족)
+                    score -= 20
+
+            # OBV 추세 (최근 20일 OBV 기울기)
+            if "obv" in df.columns and len(df) >= 20:
+                obv_recent = df["obv"].iloc[-20:]
+                obv_slope = (obv_recent.iloc[-1] - obv_recent.iloc[0]) / (abs(obv_recent.iloc[0]) + 1)
+                if obv_slope > 0.05:     # OBV 상승 추세
+                    score += 15
+                elif obv_slope < -0.05:  # OBV 하락 추세
+                    score -= 15
+
+            # 가격 상승 + 거래량 증가 확인 (최근 5일)
+            if len(df) >= 5:
+                price_up = df["Close"].iloc[-1] > df["Close"].iloc[-5]
+                vol_up = df["Volume"].iloc[-5:].mean() > df["Volume"].iloc[-25:-5].mean()
+                if price_up and vol_up:
+                    score += 10
+
+        except (KeyError, TypeError):
+            pass
+
+        return max(0.0, min(score, 100.0))
+
+    # ──────────────────────────────────────────────────────────
+    # 2. 종합 점수 계산
+    # ──────────────────────────────────────────────────────────
+
+    def score_single_stock(self, df: pd.DataFrame) -> Dict[str, float]:
+        """
+        단일 종목의 모든 점수를 계산합니다.
+
+        Returns:
+            {
+                "trend_score"    : 추세 점수 (0~100),
+                "stability_score": 안정성 점수 (0~100),
+                "momentum_score" : 모멘텀 점수 (0~100),
+                "volume_score"   : 거래량 점수 (0~100),
+                "total_score"    : 종합 점수 (0~100),
+            }
+        """
+        scfg = self.cfg.scoring
+
+        trend = self.calc_trend_score(df)
+        stability = self.calc_stability_score(df)
+        momentum = self.calc_momentum_score(df)
+        volume = self.calc_volume_score(df)
+
+        # 가중 평균으로 종합 점수 계산
+        total = (
+            trend * scfg.weight_trend
+            + stability * scfg.weight_stability
+            + momentum * scfg.weight_momentum
+            + volume * scfg.weight_volume
+        )
+
+        return {
+            "trend_score": round(trend, 2),
+            "stability_score": round(stability, 2),
+            "momentum_score": round(momentum, 2),
+            "volume_score": round(volume, 2),
+            "total_score": round(total, 2),
+        }
+
+    def score_all(
+        self,
+        universe_data: Dict[str, pd.DataFrame],
+        date: Optional[pd.Timestamp] = None,
+    ) -> pd.DataFrame:
+        """
+        전체 유니버스 종목의 점수를 계산하고 랭킹을 생성합니다.
+
+        Args:
+            universe_data: {종목코드: DataFrame}
+            date         : 특정 날짜 기준으로 점수 계산 (None이면 최신 데이터)
+
+        Returns:
+            점수 DataFrame (종목코드, 각 점수, 종합 점수, 랭킹)
+        """
+        records = []
+
+        for ticker, df in universe_data.items():
+            if df is None or len(df) < 60:
+                continue
+
+            # 특정 날짜 이전 데이터만 사용 (미래 데이터 사용 방지)
+            if date is not None:
+                df = df[df.index <= date]
+                if len(df) < 60:
+                    continue
+
+            scores = self.score_single_stock(df)
+            scores["ticker"] = ticker
+
+            # 추가 정보
+            last = df.iloc[-1]
+            scores["close"] = last["Close"]
+            scores["rsi"] = last.get("rsi", np.nan)
+            scores["volatility"] = last.get("volatility_annual", np.nan)
+            scores["return_60d"] = last.get("return_60d", np.nan)
+
+            records.append(scores)
+
+        if not records:
+            return pd.DataFrame()
+
+        result_df = pd.DataFrame(records)
+        result_df = result_df.sort_values("total_score", ascending=False)
+        result_df["rank"] = range(1, len(result_df) + 1)
+        result_df = result_df.set_index("ticker")
+
+        return result_df
+
+    # ──────────────────────────────────────────────────────────
+    # 3. 매수 신호 생성
+    # ──────────────────────────────────────────────────────────
+
+    def check_buy_signal(
+        self,
+        df: pd.DataFrame,
+        score: float,
+        market_df: pd.DataFrame = None,
+    ) -> Tuple[bool, str]:
+        """
+        매수 신호 여부를 확인합니다.
+
+        Args:
+            df       : 개별 종목 데이터
+            score    : 종합 점수
+            market_df: KOSPI 지수 데이터 (시장 필터용)
+
+        Returns:
+            (매수 여부, 이유 설명)
+        """
+        scfg = self.cfg.strategy
+
+        if df is None or len(df) < 20:
+            return False, "데이터 부족"
+
+        last = df.iloc[-1]
+
+        # ── 조건 1: 시장 필터 (KOSPI 상태 확인) ──────────────
+        if scfg.use_market_filter and market_df is not None and len(market_df) >= 20:
+            mkt_last = market_df.iloc[-1]
+            mkt_ma20 = market_df["Close"].rolling(20).mean().iloc[-1]
+
+            if mkt_last["Close"] < mkt_ma20:
+                return False, "시장 하락 추세 (KOSPI < MA20)"
+
+            # KOSPI 연속 하락 확인
+            recent_returns = market_df["Close"].pct_change().iloc[-scfg.market_down_days_limit:]
+            if (recent_returns < 0).all():
+                return False, f"시장 {scfg.market_down_days_limit}일 연속 하락"
+
+        # ── 조건 2: 종합 점수 기준 ────────────────────────────
+        if score < scfg.min_momentum_score:
+            return False, f"점수 부족 ({score:.1f} < {scfg.min_momentum_score})"
+
+        # ── 조건 3: MA 정배열 확인 ───────────────────────────
+        if scfg.require_golden_cross:
+            ma20 = last.get("MA20", np.nan)
+            ma60 = last.get("MA60", np.nan)
+            if not pd.isna(ma20) and not pd.isna(ma60):
+                if ma20 <= ma60:
+                    return False, "MA 역배열 (MA20 < MA60)"
+
+        # ── 조건 4: 현재가 > MA20 ────────────────────────────
+        if scfg.require_above_ma20:
+            ma20 = last.get("MA20", np.nan)
+            if not pd.isna(ma20) and last["Close"] <= ma20:
+                return False, "현재가 MA20 아래"
+
+        # ── 조건 5: RSI 과매수 확인 ──────────────────────────
+        rsi = last.get("rsi", np.nan)
+        if not pd.isna(rsi) and rsi > self.cfg.scoring.rsi_overbought:
+            return False, f"RSI 과매수 ({rsi:.1f} > {self.cfg.scoring.rsi_overbought})"
+
+        # ── 조건 6: 거래량 확인 ──────────────────────────────
+        vol_ratio = last.get("volume_ratio", np.nan)
+        if not pd.isna(vol_ratio) and vol_ratio < scfg.volume_increase_ratio:
+            return False, f"거래량 부족 (비율: {vol_ratio:.2f})"
+
+        # ── 조건 7: 변동성 필터 ──────────────────────────────
+        vol_annual = last.get("volatility_annual", np.nan)
+        if not pd.isna(vol_annual) and vol_annual > self.cfg.scoring.max_volatility:
+            return False, f"변동성 과다 ({vol_annual:.1%} > {self.cfg.scoring.max_volatility:.1%})"
+
+        return True, "모든 조건 충족"
+
+    # ──────────────────────────────────────────────────────────
+    # 4. 매도 신호 생성
+    # ──────────────────────────────────────────────────────────
+
+    def check_sell_signal(
+        self,
+        df: pd.DataFrame,
+        entry_price: float,
+        entry_date: pd.Timestamp,
+        current_date: pd.Timestamp,
+    ) -> Tuple[bool, str]:
+        """
+        매도 신호 여부를 확인합니다.
+
+        Args:
+            df          : 개별 종목 데이터
+            entry_price : 매수 가격
+            entry_date  : 매수 날짜
+            current_date: 현재 날짜
+
+        Returns:
+            (매도 여부, 이유)
+        """
+        scfg = self.cfg.strategy
+
+        if df is None or len(df) == 0:
+            return True, "데이터 없음"
+
+        current_price = df.iloc[-1]["Close"]
+        profit_rate = (current_price - entry_price) / entry_price
+
+        # ── 익절 조건 ──────────────────────────────────────
+        if profit_rate >= scfg.take_profit:
+            return True, f"목표 수익 달성 ({profit_rate:.1%})"
+
+        # ── 손절 조건 ──────────────────────────────────────
+        if profit_rate <= scfg.stop_loss:
+            return True, f"손절 발동 ({profit_rate:.1%})"
+
+        # ── 추세 붕괴 ──────────────────────────────────────
+        if scfg.sell_on_trend_break:
+            last = df.iloc[-1]
+            ma20 = last.get("MA20", np.nan)
+            if not pd.isna(ma20) and current_price < ma20:
+                return True, "추세 붕괴 (종가 < MA20)"
+
+        # ── 최대 보유 기간 초과 ────────────────────────────
+        hold_days = (current_date - entry_date).days
+        # 영업일 기준으로 환산 (약 0.71 배)
+        hold_business_days = int(hold_days * 0.71)
+        if hold_business_days > scfg.max_hold_days:
+            return True, f"보유 기간 초과 ({hold_business_days}일)"
+
+        return False, "보유 유지"
+
+    # ──────────────────────────────────────────────────────────
+    # 5. 상위 종목 선별
+    # ──────────────────────────────────────────────────────────
+
+    def get_top_stocks(self, score_df: pd.DataFrame) -> pd.DataFrame:
+        """
+        종합 점수 상위 N개 종목을 반환합니다.
+
+        추가 필터:
+          - 변동성 과다 종목 제외
+          - RSI 과매수 종목 제외
+        """
+        if score_df is None or len(score_df) == 0:
+            return pd.DataFrame()
+
+        scfg = self.cfg.scoring
+        filtered = score_df.copy()
+
+        # 변동성 필터
+        if "volatility" in filtered.columns:
+            filtered = filtered[
+                filtered["volatility"].isna() | (filtered["volatility"] <= scfg.max_volatility)
+            ]
+
+        # RSI 과매수 필터
+        if "rsi" in filtered.columns:
+            filtered = filtered[
+                filtered["rsi"].isna() | (filtered["rsi"] <= scfg.rsi_overbought)
+            ]
+
+        # 상위 N개
+        top = filtered.nlargest(scfg.top_n_stocks, "total_score")
+        return top
+
+
+# ──────────────────────────────────────────────────────────────
+# 실행 테스트
+# ──────────────────────────────────────────────────────────────
+if __name__ == "__main__":
+    from feature_engineering import FeatureEngineer
+    import numpy as np
+
+    # 테스트용 가상 데이터 생성
+    np.random.seed(42)
+    fe = FeatureEngineer()
+    scorer = StockScorer()
+
+    universe = {}
+    for i, ticker in enumerate(["A001", "A002", "A003"]):
+        n = 200
+        dates = pd.date_range("2023-01-01", periods=n, freq="B")
+        trend = 1 + i * 0.0005  # 종목마다 다른 추세
+        price = 10000 * np.cumprod(trend + np.random.randn(n) * 0.01)
+        df = pd.DataFrame({
+            "Open": price * 0.99,
+            "High": price * 1.01,
+            "Low":  price * 0.98,
+            "Close": price,
+            "Volume": np.random.randint(100000, 500000, n),
+        }, index=dates)
+        universe[ticker] = fe.add_all_features(df)
+
+    scores = scorer.score_all(universe)
+    print("종목 점수 결과:")
+    print(scores[["trend_score", "stability_score", "momentum_score", "volume_score", "total_score"]])
