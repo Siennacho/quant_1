@@ -24,6 +24,12 @@ import numpy as np
 import pandas as pd
 from tqdm import tqdm
 
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except ImportError:
+    pass
+
 # pykrx: pip install pykrx
 try:
     from pykrx import stock as krx_stock
@@ -102,27 +108,86 @@ class DataCollector:
 
         try:
             if market == "KOSPI200":
-                # KOSPI 200 구성 종목
-                tickers = krx_stock.get_index_portfolio_deposit_file("1028")
+                tickers = self._get_kospi200_tickers()
             elif market == "KOSPI":
-                tickers = krx_stock.get_market_ticker_list(market="KOSPI")
+                tickers = self._get_kospi_tickers()
             elif market == "KOSDAQ":
-                tickers = krx_stock.get_market_ticker_list(market="KOSDAQ")
+                tickers = self._get_kosdaq_tickers()
             elif market == "ALL":
-                kospi = krx_stock.get_market_ticker_list(market="KOSPI")
-                kosdaq = krx_stock.get_market_ticker_list(market="KOSDAQ")
-                tickers = kospi + kosdaq
+                tickers = self._get_kospi_tickers() + self._get_kosdaq_tickers()
 
             logger.info(f"종목 수: {len(tickers)}개")
 
-            # 캐시 저장
-            with open(cache_path, "wb") as f:
-                pickle.dump(tickers, f)
+            if tickers:
+                with open(cache_path, "wb") as f:
+                    pickle.dump(tickers, f)
 
         except Exception as e:
             logger.error(f"종목 목록 수집 실패: {e}")
 
         return tickers
+
+    def _get_kospi200_tickers(self) -> List[str]:
+        """KOSPI200 구성 종목 (pykrx 우선, 실패 시 FDR 시가총액 상위 200)."""
+        if PYKRX_AVAILABLE:
+            try:
+                tickers = krx_stock.get_index_portfolio_deposit_file("1028")
+                if tickers:
+                    logger.info("KOSPI200: pykrx 구성종목 사용")
+                    return list(tickers)
+            except Exception as e:
+                logger.warning(f"pykrx KOSPI200 실패 ({e}) — FDR fallback")
+
+        if FDR_AVAILABLE:
+            tickers = self._fdr_top_kospi_by_marcap(200)
+            if tickers:
+                logger.warning(
+                    "KOSPI200: FDR 시가총액 상위 200 fallback "
+                    "(공식 KOSPI200과 다를 수 있음. KRX_ID/KRX_PW 설정 권장)"
+                )
+                return tickers
+
+        return []
+
+    def _get_kospi_tickers(self) -> List[str]:
+        """KOSPI 전 종목."""
+        if PYKRX_AVAILABLE:
+            try:
+                tickers = krx_stock.get_market_ticker_list(market="KOSPI")
+                if tickers:
+                    return list(tickers)
+            except Exception as e:
+                logger.warning(f"pykrx KOSPI 목록 실패: {e}")
+
+        if FDR_AVAILABLE:
+            df = fdr.StockListing("KRX")
+            return df.loc[df["Market"] == "KOSPI", "Code"].astype(str).tolist()
+        return []
+
+    def _get_kosdaq_tickers(self) -> List[str]:
+        """KOSDAQ 전 종목."""
+        if PYKRX_AVAILABLE:
+            try:
+                tickers = krx_stock.get_market_ticker_list(market="KOSDAQ")
+                if tickers:
+                    return list(tickers)
+            except Exception as e:
+                logger.warning(f"pykrx KOSDAQ 목록 실패: {e}")
+
+        if FDR_AVAILABLE:
+            df = fdr.StockListing("KRX")
+            return df.loc[df["Market"] == "KOSDAQ", "Code"].astype(str).tolist()
+        return []
+
+    @staticmethod
+    def _fdr_top_kospi_by_marcap(n: int = 200) -> List[str]:
+        """FDR KRX listing에서 KOSPI 시가총액 상위 n종목."""
+        df = fdr.StockListing("KRX")
+        kospi = df[df["Market"] == "KOSPI"].copy()
+        if "Marcap" not in kospi.columns:
+            return kospi["Code"].astype(str).head(n).tolist()
+        top = kospi.nlargest(n, "Marcap")
+        return top["Code"].astype(str).str.zfill(6).tolist()
 
     # ──────────────────────────────────────────────────────────
     # 2. 개별 종목 OHLCV 데이터 수집
@@ -159,22 +224,33 @@ class DataCollector:
             with open(cache_path, "rb") as f:
                 return pickle.load(f)
 
-        if not PYKRX_AVAILABLE:
+        if not PYKRX_AVAILABLE and not FDR_AVAILABLE:
             return None
 
         try:
-            # pykrx로 OHLCV 데이터 가져오기
-            df = krx_stock.get_market_ohlcv_by_date(
-                fromdate=start_str,
-                todate=end_str,
-                ticker=ticker,
-            )
+            df = None
+            if PYKRX_AVAILABLE:
+                try:
+                    df = krx_stock.get_market_ohlcv_by_date(
+                        fromdate=start_str,
+                        todate=end_str,
+                        ticker=ticker,
+                    )
+                except Exception as e:
+                    logger.debug(f"{ticker} pykrx OHLCV 실패: {e}")
+
+            if (df is None or len(df) < 20) and FDR_AVAILABLE:
+                df = self._fdr_stock_ohlcv(ticker, start_date, end_date)
 
             if df is None or len(df) < 20:
                 return None
 
-            # 컬럼명 영문으로 통일
-            df.columns = ["Open", "High", "Low", "Close", "Volume", "TurnoverValue"]
+            # pykrx 컬럼명 영문 통일 (FDR은 이미 영문)
+            if "시가" in df.columns:
+                df.columns = ["Open", "High", "Low", "Close", "Volume", "TurnoverValue"]
+            elif "TurnoverValue" not in df.columns:
+                df["TurnoverValue"] = df["Close"] * df["Volume"]
+
             df.index = pd.to_datetime(df.index)
             df.index.name = "Date"
 
@@ -191,6 +267,18 @@ class DataCollector:
         except Exception as e:
             logger.debug(f"{ticker} 데이터 수집 실패: {e}")
             return None
+
+    @staticmethod
+    def _fdr_stock_ohlcv(
+        ticker: str, start_date: str, end_date: str
+    ) -> Optional[pd.DataFrame]:
+        """FinanceDataReader로 OHLCV 수집."""
+        raw = fdr.DataReader(ticker, start_date, end_date)
+        if raw is None or raw.empty:
+            return None
+        df = raw[["Open", "High", "Low", "Close", "Volume"]].copy()
+        df["TurnoverValue"] = df["Close"] * df["Volume"]
+        return df
 
     # ──────────────────────────────────────────────────────────
     # 3. KOSPI 지수 데이터 수집
@@ -229,16 +317,30 @@ class DataCollector:
         logger.info(f"지수 데이터 다운로드: {index_ticker}")
 
         try:
-            df = krx_stock.get_index_ohlcv_by_date(
-                fromdate=start_str,
-                todate=end_str,
-                ticker=index_ticker,
-            )
+            df = None
+            if PYKRX_AVAILABLE:
+                try:
+                    df = krx_stock.get_index_ohlcv_by_date(
+                        fromdate=start_str,
+                        todate=end_str,
+                        ticker=index_ticker,
+                    )
+                except Exception as e:
+                    logger.warning(f"pykrx 지수 실패 ({index_ticker}): {e}")
+
+            if (df is None or df.empty) and FDR_AVAILABLE and index_ticker == "1001":
+                df = fdr.DataReader("KS11", start_date, end_date)
+                if df is not None and not df.empty:
+                    df = df[["Open", "High", "Low", "Close", "Volume"]].copy()
+
+            if df is None or df.empty:
+                return pd.DataFrame()
+
             df.index = pd.to_datetime(df.index)
             df.index.name = "Date"
 
-            # 컬럼명 통일
-            df.columns = ["Open", "High", "Low", "Close", "Volume"]
+            if "시가" in df.columns:
+                df.columns = ["Open", "High", "Low", "Close", "Volume"]
 
             with open(cache_path, "wb") as f:
                 pickle.dump(df, f)
@@ -332,14 +434,14 @@ class DataCollector:
             else:
                 failed_tickers.append(ticker)
 
-            # API 과부하 방지를 위한 짧은 대기
-            time.sleep(0.1)
+            # API 과부하 방지 (FDR은 짧게)
+            time.sleep(0.02 if FDR_AVAILABLE else 0.1)
 
         logger.info(f"수집 완료: {len(universe_data)}개 성공, {len(failed_tickers)}개 실패")
 
-        # 전체 캐시 저장
-        with open(all_cache_path, "wb") as f:
-            pickle.dump(universe_data, f)
+        if universe_data:
+            with open(all_cache_path, "wb") as f:
+                pickle.dump(universe_data, f)
 
         return universe_data
 
@@ -405,6 +507,108 @@ class DataCollector:
             f"(최소 {min_val}억 원 이상)"
         )
         return filtered
+
+
+    def get_sector_map(
+        self,
+        tickers: List[str],
+        date: str = None,
+    ) -> Dict[str, str]:
+        """
+        pykrx 업종 분류 기반 섹터 맵 생성.
+
+        Args:
+            tickers: 종목 코드 리스트
+            date   : 기준일 (YYYYMMDD)
+
+        Returns:
+            {종목코드: 섹터명}
+        """
+        date = (date or datetime.now().strftime("%Y%m%d")).replace("-", "")
+        cache_path = os.path.join(
+            self.cfg.data.cache_dir, f"sectors_{date}.pkl"
+        )
+
+        if os.path.exists(cache_path):
+            with open(cache_path, "rb") as f:
+                cached = pickle.load(f)
+            return {t: cached.get(t, "UNKNOWN") for t in tickers}
+
+        sector_map: Dict[str, str] = {}
+
+        # FDR KRX-DESC 우선 (pykrx KRX 로그인 불필요)
+        if FDR_AVAILABLE:
+            try:
+                desc = fdr.StockListing("KRX-DESC")
+                if desc is not None and not desc.empty:
+                    for _, row in desc.iterrows():
+                        code = str(row.get("Code", "")).zfill(6)
+                        sector = row.get("Sector") or row.get("Industry") or "UNKNOWN"
+                        if code:
+                            sector_map[code] = str(sector)
+            except Exception as e:
+                logger.debug(f"FDR 섹터 조회 실패: {e}")
+
+        # pykrx 보조 (KRX_ID/KRX_PW 설정 시)
+        if PYKRX_AVAILABLE and len(sector_map) < len(tickers) // 2:
+            for market in ("KOSPI", "KOSDAQ"):
+                try:
+                    df = krx_stock.get_market_sector_classifications(date, market=market)
+                    if df is not None and not df.empty:
+                        for idx, row in df.iterrows():
+                            code = str(idx).zfill(6)
+                            sector = row.iloc[0] if len(row) > 0 else "UNKNOWN"
+                            sector_map[code] = str(sector)
+                except Exception as e:
+                    logger.debug(f"pykrx 섹터 조회 실패 ({market}): {e}")
+
+        for ticker in tickers:
+            if ticker not in sector_map:
+                sector_map[ticker] = "UNKNOWN"
+
+        with open(cache_path, "wb") as f:
+            pickle.dump(sector_map, f)
+
+        return {t: sector_map.get(t, "UNKNOWN") for t in tickers}
+
+    def _get_single_sector(self, ticker: str, date: str) -> str:
+        """단일 종목 섹터 조회 (fallback)."""
+        try:
+            if hasattr(krx_stock, "get_market_ticker_sector"):
+                return str(krx_stock.get_market_ticker_sector(ticker, date))
+        except Exception:
+            pass
+        return "UNKNOWN"
+
+    def get_name_map(self, tickers: List[str]) -> Dict[str, str]:
+        """종목 코드 → 종목명 맵."""
+        return {t: self.get_stock_name(t) for t in tickers}
+
+    @staticmethod
+    def align_universe_dates(
+        universe_data: Dict[str, pd.DataFrame],
+    ) -> Tuple[Dict[str, pd.DataFrame], List[pd.Timestamp]]:
+        """
+        모든 종목의 공통 거래일 교집합으로 데이터 정렬.
+
+        v1/v2가 동일한 날짜 인덱스를 사용하도록 보장.
+        """
+        if not universe_data:
+            return {}, []
+
+        common: Optional[set] = None
+        for df in universe_data.values():
+            idx = set(df.index)
+            common = idx if common is None else common & idx
+
+        common_dates = sorted(common) if common else []
+        aligned = {
+            t: df.loc[common_dates].copy()
+            for t, df in universe_data.items()
+            if common_dates
+        }
+        logger.info(f"공통 거래일 정렬: {len(aligned)}종목, {len(common_dates)}일")
+        return aligned, common_dates
 
 
 # ──────────────────────────────────────────────────────────────

@@ -127,6 +127,32 @@ def run_backtest(cfg=None):
     return result
 
 
+def run_paper(once: bool = False, cfg=None):
+    """
+    한국투자증권 모의투자(Paper Trading) 스케줄러 실행.
+
+    [교육/연구 목적 — 실거래 아님]
+    KIS_IS_PAPER_TRADING=True 환경변수가 필수입니다.
+
+    Args:
+        once: True면 1회 스캔 후 종료 (테스트용)
+        cfg: Config 인스턴스
+    """
+    from config import Config
+    from live.scheduler import PaperTradingScheduler
+
+    cfg = cfg or Config()
+    print("\n" + "!" * 60)
+    print("  PAPER TRADING 모드 (모의투자 전용)")
+    print("  본 시스템은 투자 추천·수익 보장 목적이 아닙니다.")
+    print("  execution/logging/monitoring 검증용입니다.")
+    print("!" * 60 + "\n")
+    cfg.summary()
+
+    scheduler = PaperTradingScheduler(once=once, app_cfg=cfg)
+    scheduler.run()
+
+
 def run_live(dry_run: bool = True, cfg=None):
     """
     실시간 신호 스캔 및 자동 매매 실행
@@ -327,13 +353,15 @@ def parse_args():
 실행 예시:
   python main.py --mode demo      # 가상 데이터로 데모 실행
   python main.py --mode backtest  # 실제 데이터로 백테스트
-  python main.py --mode live --dry-run  # 실시간 신호 스캔
+  python main.py --mode live --dry-run  # 실시간 신호 스캔 (레거시)
+  python main.py --mode paper           # KIS 모의투자 paper trading
+  python main.py --mode paper --once    # 1회 스캔 테스트
         """,
     )
 
     parser.add_argument(
         "--mode",
-        choices=["demo", "backtest", "live"],
+        choices=["demo", "backtest", "live", "paper"],
         default="demo",
         help="실행 모드 (기본값: demo)",
     )
@@ -360,6 +388,12 @@ def parse_args():
         choices=["KOSPI200", "KOSPI", "KOSDAQ", "ALL"],
         default=None,
         help="종목 유니버스",
+    )
+
+    parser.add_argument(
+        "--once",
+        action="store_true",
+        help="paper 모드에서 1회 스캔 후 종료",
     )
 
     return parser.parse_args()
@@ -393,6 +427,9 @@ if __name__ == "__main__":
 
         elif args.mode == "live":
             run_live(dry_run=args.dry_run, cfg=cfg)
+
+        elif args.mode == "paper":
+            run_paper(once=args.once, cfg=cfg)
 
     except KeyboardInterrupt:
         print("\n\n사용자에 의해 중단되었습니다.")

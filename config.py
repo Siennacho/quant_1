@@ -38,6 +38,10 @@ class DataConfig:
     # 데이터 캐시 디렉토리
     cache_dir: str = "data/cache"
 
+    # 실데이터 v1 vs v2 비교 기본 기간
+    real_compare_start: str = "2020-01-01"
+    real_compare_end: str = "2024-12-31"
+
 
 # ============================================================
 # 2. 특징(Feature) 생성 설정
@@ -85,6 +89,9 @@ class ScoringConfig:
 
     # 필터: RSI 과매도 구간 (이 값 이하면 매수 고려)
     rsi_oversold: float = 30.0
+
+    # 섹터 분산: 동일 섹터 최대 보유 종목 수
+    max_sector_positions: int = 2
 
 
 # ============================================================
@@ -143,11 +150,21 @@ class PortfolioConfig:
     # 슬리피지 (체결 시 발생하는 손실 추정) - 매수/매도 각각
     slippage: float = 0.001             # 0.1%
 
+    # 저유동 종목 추가 슬리피지 (일평균 거래대금 50억 미만)
+    low_liquidity_slippage: float = 0.002  # 0.2%
+
+    # 저유동 판단 기준: 일평균 거래대금 (원)
+    low_liquidity_threshold_won: float = 5_000_000_000  # 50억
+
     # 수수료 (증권사 수수료)
     commission: float = 0.00015         # 0.015% (온라인 기준)
 
     # 증권거래세 (매도 시 부과)
     tax: float = 0.002                  # 0.2% (코스피 기준 2024년)
+
+    # 체결 방식: signal_day 종가 신호 → next_day Open 체결
+    execution_on_next_day: bool = True
+    execution_price_field: str = "Open"   # Open | Close
 
     # 시장 급락 시 전체 현금화 기준
     # KOSPI가 N% 이상 단기 하락하면 전 포지션 청산
@@ -182,11 +199,14 @@ class BrokerConfig:
     )
     account_number: str = field(
         default_factory=lambda: os.getenv("KIS_ACCOUNT_NUMBER", "")
+            or os.getenv("KIS_ACCOUNT", "")
     )
 
-    # 모의투자 여부 (True = 모의, False = 실전)
-    # 반드시 True로 시작하세요!
-    is_paper_trading: bool = True
+    # 모의투자 여부 — 환경변수 KIS_IS_PAPER_TRADING=True 필수 (paper 시스템)
+    is_paper_trading: bool = field(
+        default_factory=lambda: os.getenv("KIS_IS_PAPER_TRADING", "True").strip().lower()
+        in ("true", "1", "yes", "on")
+    )
 
     # API 기본 URL
     base_url_paper: str = "https://openapivts.koreainvestment.com:29443"

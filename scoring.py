@@ -14,7 +14,7 @@ scoring.py - 3단계: 종목 스코어링 및 매수/매도 신호 생성 모듈
 
 import numpy as np
 import pandas as pd
-from typing import Dict, Optional, Tuple
+from typing import Dict, Optional, Tuple, List
 import logging
 
 from config import config
@@ -503,6 +503,70 @@ class StockScorer:
         # 상위 N개
         top = filtered.nlargest(scfg.top_n_stocks, "total_score")
         return top
+
+
+class SectorLimiter:
+    """
+    섹터 집중 제한 — 동일 섹터 최대 N종목.
+
+    섹터 정보가 없으면 'UNKNOWN'으로 처리하며 동일 규칙 적용.
+    """
+
+    def __init__(
+        self,
+        sector_map: Dict[str, str],
+        max_per_sector: int = 2,
+        name_map: Optional[Dict[str, str]] = None,
+    ):
+        self.sector_map = sector_map
+        self.max_per_sector = max_per_sector
+        self.name_map = name_map or {}
+        self.skip_logs: List[dict] = []
+
+    def get_sector(self, ticker: str) -> str:
+        """종목 섹터명 반환 (없으면 UNKNOWN)."""
+        return self.sector_map.get(ticker, "UNKNOWN")
+
+    def can_add(
+        self,
+        ticker: str,
+        held_tickers: List[str],
+        pending_buy_tickers: Optional[List[str]] = None,
+    ) -> Tuple[bool, str, int]:
+        """
+        섹터 한도 내 추가 가능 여부.
+
+        Returns:
+            (가능 여부, 섹터명, 현재 섹터 보유 수)
+        """
+        sector = self.get_sector(ticker)
+        combined = list(held_tickers) + (pending_buy_tickers or [])
+        count = sum(1 for t in combined if self.get_sector(t) == sector)
+        if count >= self.max_per_sector:
+            return False, sector, count
+        return True, sector, count
+
+    def log_skip(
+        self,
+        date: pd.Timestamp,
+        ticker: str,
+        name: str,
+        sector: str,
+        current_count: int,
+    ):
+        """섹터 한도 초과 skip 로그 기록."""
+        entry = {
+            "date": date,
+            "ticker": ticker,
+            "name": name,
+            "sector": sector,
+            "sector_holdings": current_count,
+        }
+        self.skip_logs.append(entry)
+        logger.info(
+            f"  [섹터 skip] {date.date()} | {name}({ticker}) | "
+            f"섹터:{sector} | 보유:{current_count}/{self.max_per_sector}"
+        )
 
 
 # ──────────────────────────────────────────────────────────────

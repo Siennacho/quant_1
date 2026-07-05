@@ -23,6 +23,7 @@ quant/
 │   └── visualization.py        # 5단계: 누적수익률, 히트맵, 기여도 차트
 │
 ├── 🚀 개선 전략 모듈 (v2)
+│   ├── execution.py            # 체결·거래비용·익일 주문 공통
 │   ├── regime_detector.py      # 시장 체제 분류 (BULL/BEAR/SIDEWAYS/HIGH_VOL)
 │   ├── risk_manager.py         # ATR Trailing Stop + 변동성 비례 포지션 사이징
 │   ├── strategy_v2.py          # v2 백테스트 엔진 + v1 vs v2 비교
@@ -30,15 +31,34 @@ quant/
 │
 ├── 🔔 자동화
 │   ├── notifier.py             # 텔레그램 매수/매도 알림
-│   └── broker.py               # 한국투자증권 Open API 연동
+│   └── broker.py               # (레거시) 단일 파일 브로커 — paper는 broker/ 사용
+│
+├── 🏦 Paper Trading (모의투자 전용)
+│   ├── config/
+│   │   └── broker_config.py    # KIS API·안전장치·주문 정책 설정
+│   ├── broker/
+│   │   ├── kis_auth.py         # OAuth 토큰 발급·갱신
+│   │   ├── kis_client.py       # REST API wrapper (retry/timeout)
+│   │   ├── order_manager.py    # 지정가 주문·체결 폴링
+│   │   ├── account_manager.py  # 잔고·포지션·손익
+│   │   └── websocket_client.py # WebSocket 스켈레톤 (향후)
+│   └── live/
+│       ├── live_signal_engine.py    # 실시간 시그널 (scoring 재사용)
+│       ├── live_execution_engine.py # 모의 주문 실행·검증
+│       ├── portfolio_monitor.py     # 포트폴리오 모니터링·경고
+│       └── scheduler.py               # 장 전/중/후 스케줄러
 │
 ├── 🚪 실행
-│   └── main.py                 # 데모 / 백테스트 / 실시간 모드 통합 실행
+│   └── main.py                 # demo / backtest / paper / live
 │
 └── 📁 자동 생성 폴더
     ├── data/cache/             # 다운로드 데이터 캐시
-    ├── results/                # 백테스트 결과 차트 및 CSV
-    └── logs/                   # 실행 로그
+    ├── results/                # 백테스트·daily_paper_report.csv
+    └── logs/
+        ├── signals/            # 시그널 JSON/CSV
+        ├── orders/             # 주문 JSON/CSV
+        ├── fills/              # 체결 JSON/CSV
+        └── errors/             # API 오류 JSON/CSV
 ```
 
 ---
@@ -71,15 +91,32 @@ python3 main.py --mode backtest --start 2022-01-01 --end 2024-12-31
 python3 main.py --mode backtest --universe KOSPI
 ```
 
-### 4. v2 개선 전략 비교 실행
+### 4. v1 vs v2 실데이터 비교 (KOSPI200)
 
 ```bash
-python3 strategy_v2.py
+pip install pykrx
+
+# KOSPI200, 2020~2024, 동일 universe로 v1/v2 비교
+python3 strategy_v2.py --mode real --start 2020-01-01 --end 2024-12-31
 ```
 
-> v1 기존 전략과 v2 개선 전략을 동일 데이터로 비교하고 체제 분포까지 출력합니다.
+> 결과: `results/v1_vs_v2_real.csv` | 섹터 skip: `results/sector_skip_log.csv`
 
-### 5. 실시간 신호 스캔
+### 5. 파라미터 민감도 테스트
+
+```bash
+python3 walk_forward.py --sensitivity
+```
+
+> 결과: `results/parameter_sensitivity.csv` + 히트맵 3종
+
+### 6. Walk-Forward 검증 + 편향 감사
+
+```bash
+python3 walk_forward.py
+```
+
+### 7. 실시간 신호 스캔
 
 ```bash
 # 신호만 텔레그램 발송 (주문 없음)
@@ -161,7 +198,7 @@ position_shares = (자본 × 1%) / (ATR × trailing_multiplier)
   고변동성 종목 (ATR=3,000원) → 13주 (65만원 = 6.5%)
 ```
 
-#### v1 vs v2 비교 결과 (가상 30종목 × 800일)
+#### v1 vs v2 비교 결과 — 가상 데이터, 참고용
 
 | 지표 | v1 기존 | v2 개선 |
 |------|---------|---------|
@@ -169,6 +206,23 @@ position_shares = (자본 × 1%) / (ATR × trailing_multiplier)
 | MDD | -4.75% | **-2.55%** (46% 감소) |
 | 손익비 | 1.09 | **1.15** |
 | 거래 횟수 | 278회 | **149회** (과매매 46% 감소) |
+
+> ⚠️ 가상 데이터 기반 수치입니다. 실제 백테스트 결과와 다를 수 있습니다.
+> 실제 검증: `python3 strategy_v2.py --mode real`
+
+---
+
+## 거래비용 모델
+
+| 구분 | 수수료 | 슬리피지 | 세금 |
+|------|--------|----------|------|
+| 매수 | 0.015% | 0.1% (+ 저유동 0.2%) | — |
+| 매도 | 0.015% | 0.1% (+ 저유동 0.2%) | 0.2% |
+
+- **저유동 종목**: 일평균 거래대금 50억 원 미만 → 슬리피지 +0.2%
+- **체결 방식**: T일 종가 신호 → **T+1일 시가** 체결 (lookahead bias 방지)
+- **섹터 분산**: 동일 섹터 최대 2종목 (`pykrx` 업종 분류)
+- 거래 CSV 컬럼: `raw_price`, `execution_price`, `fee`, `tax`, `slippage_rate`, `total_cost`, `is_low_liquidity`
 
 ---
 
@@ -195,7 +249,7 @@ position_shares = (자본 × 1%) / (ATR × trailing_multiplier)
 | **샤프 비율** | `(수익률 - 무위험) / 변동성` | 1.0 이상 우수, 1.5 이상 매우 우수 |
 | **MDD** | 고점 대비 최대 낙폭 | -20% 이하 위험, -30% 이하 매우 위험 |
 | **승률** | 수익 거래 / 전체 거래 | 50% 이상 권장 |
-| **손익비** | 총 수익 / 총 손실 | 1.5 이상 권장 |
+| **손익비** | 총 수익 / 총 손실 | 1.5 이상 권장 (가상 v2 수치 1.15는 기준 미달) |
 
 ---
 
@@ -217,15 +271,97 @@ enable_telegram: bool = True
 
 ---
 
-## 한국투자증권 API 연동
+## 한국투자증권 모의투자 (Paper Trading)
 
-1. [KIS 개발자 포털](https://apiportal.koreainvestment.com) 접속 → 앱키 발급
-2. `.env` 파일에 키 입력
-3. **반드시 모의투자로 먼저 테스트** (`is_paper_trading=True` 기본값)
+> **⚠️ 중요:** 본 시스템은 **실거래를 지원하지 않습니다.**  
+> 교육·연구 목적으로 **모의투자 API**에 연결해 execution/logging/monitoring을 검증합니다.  
+> **투자 추천·수익 보장이 아닙니다.**
+
+### 파이프라인
+
+```
+Research (pykrx) → Signal (scoring/regime) → Broker Execution (KIS 모의) → Logging → Monitoring
+```
+
+### 1. API 키 발급
+
+1. [KIS 개발자 포털](https://apiportal.koreainvestment.com) 회원가입
+2. **모의투자** 앱 등록 → `App Key` / `App Secret` 발급
+3. [모의투자 HTS](https://www.koreainvestment.com) 또는 앱에서 **모의투자 계좌** 개설
+4. `.env` 파일 작성:
 
 ```bash
-python3 main.py --mode live --dry-run   # 신호만 확인 (주문 없음)
+cp .env.example .env
 ```
+
+```env
+KIS_APP_KEY=발급받은_키
+KIS_APP_SECRET=발급받은_시크릿
+KIS_ACCOUNT=50123456          # 계좌 앞 8자리
+KIS_ACCOUNT_PRODUCT_CODE=01
+KIS_IS_PAPER_TRADING=True     # False면 즉시 중단 (필수)
+```
+
+### 2. 실행
+
+```bash
+# 1회 스캔 테스트 (장중 권장)
+python3 main.py --mode paper --once
+
+# 스케줄러 상시 실행 (장 전 universe → 장중 signal/order → 장후 리포트)
+python3 main.py --mode paper
+```
+
+### 3. Live Mode 동작 방식
+
+| 시간 | 동작 |
+|------|------|
+| 장 시작 30분 전 | universe 로드, regime 계산 |
+| 09:00~15:20 | 5분마다 signal scan → **지정가** 주문 → 체결 폴링 → 모니터링 |
+| 장 종료 후 | `results/daily_paper_report.csv` 일일 리포트 생성 |
+
+**주문 정책:** 시장가 금지. BUY = best_ask × 1.001, SELL = best_bid × 0.999 (지정가만).
+
+### 4. 안전장치 (Safety)
+
+- `KIS_IS_PAPER_TRADING=False` → **즉시 종료**
+- 실전 API URL 감지 → **즉시 종료**
+- 일일 최대 주문 50회, 일일 최대 손실 -3%, 최대 포지션 10개
+- `SafetyGuard.panic_sell_all()` — 긴급 전량 매도 (모의)
+
+### 5. 로그 구조
+
+| 폴더 | 내용 |
+|------|------|
+| `logs/signals/` | timestamp, ticker, signal_type, score, regime, price |
+| `logs/orders/` | order_id, quantity, requested_price, submitted_time |
+| `logs/fills/` | fill_price, slippage, latency_ms |
+| `logs/errors/` | timeout, auth failure, rejected order, rate limit |
+
+### 6. Execution Risk (실제와의 차이)
+
+| 항목 | 백테스트 | Paper Live |
+|------|----------|------------|
+| 체결 | 익일 Open 가정 | KIS 모의 API 실체결 (지정가) |
+| 슬리피지 | 고정 % 모델 | 호가 스프레드 + 체결 지연(1~3초) |
+| 미체결 | 없음 | 스프레드 넓을 때 미체결 가능 |
+| 데이터 | 확정 OHLCV | 장중 불완전 데이터 → 전일까지 fallback |
+| 체제 | 지연 20~60일 | 동일 지연 적용 |
+
+### 7. 실시간 시스템 한계
+
+- REST 폴링 기반 (WebSocket 미구현) → 호가 지연
+- pykrx universe는 장중 실시간 갱신 아님
+- regime filter는 하락 초입을 즉시 감지하지 못함
+- 모의투자 체결 환경 ≠ 실전 (유동성·슬리피지 차이)
+
+### 8. 레거시 live 모드
+
+```bash
+python3 main.py --mode live --dry-run   # 구 broker.py 기반 신호 스캔
+```
+
+새 paper trading은 `--mode paper`를 사용하세요.
 
 ---
 
@@ -260,10 +396,13 @@ python3 walk_forward.py
 ## 머신러닝 기반 확장 방향
 
 ### 단기 (1~3개월)
+- **WebSocket 실시간 호가** — `broker/websocket_client.py` 구현
+- **async/event-driven** — REST 폴링 → 이벤트 기반 아키텍처
 - XGBoost/LightGBM으로 스코어 가중치를 데이터 기반으로 최적화
-- 체제 분류기를 Hidden Markov Model(HMM)로 고도화
+- **HMM regime classifier** — 체제 분류기 고도화
 
 ### 중기 (3~6개월)
+- **Portfolio optimizer** — 리스크 패리티·섹터 neutral 최적화
 - LSTM/Transformer 기반 다변량 시계열 예측
 - 재무 데이터(PER, PBR, ROE) + 기술적 지표 멀티팩터 모델
 - 뉴스 감성 분석(NLP) 결합

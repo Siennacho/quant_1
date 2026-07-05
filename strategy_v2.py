@@ -125,7 +125,7 @@ import logging
 
 from config import config
 from feature_engineering import FeatureEngineer
-from scoring import StockScorer
+from scoring import StockScorer, SectorLimiter
 from regime_detector import RegimeDetector, Regime, REGIME_PARAMS
 from risk_manager import (
     TrailingStopState,
@@ -133,7 +133,16 @@ from risk_manager import (
     ExitManager,
     CashManager,
 )
-from backtest import Trade, PortfolioSnapshot, BacktestResult
+from backtest import PortfolioSnapshot, BacktestResult, BacktestEngine, print_comparison_table
+from execution import (
+    Trade,
+    PendingOrder,
+    TransactionCostCalculator,
+    build_trade_record,
+    compute_avg_daily_turnover,
+    get_execution_raw_price,
+    next_trading_date,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -233,11 +242,33 @@ class BacktestEngineV2:
         market_data: pd.DataFrame,
         cfg=None,
         v2cfg: StrategyV2Config = None,
+        apply_costs: bool = True,
+        sector_map: Optional[Dict[str, str]] = None,
+        name_map: Optional[Dict[str, str]] = None,
     ):
         self.universe_data = universe_data
         self.market_data = market_data
         self.cfg = cfg or config
         self.v2cfg = v2cfg or StrategyV2Config()
+        self.apply_costs = apply_costs
+
+        pcfg = self.cfg.portfolio
+        self.cost_calc = TransactionCostCalculator(
+            commission=pcfg.commission,
+            tax=pcfg.tax,
+            base_slippage=pcfg.slippage,
+            low_liquidity_slippage=pcfg.low_liquidity_slippage,
+            low_liquidity_threshold_won=pcfg.low_liquidity_threshold_won,
+            apply_costs=apply_costs,
+        )
+
+        self.sector_map = sector_map or {}
+        self.name_map = name_map or {}
+        self.sector_limiter = SectorLimiter(
+            sector_map=self.sector_map,
+            max_per_sector=self.cfg.scoring.max_sector_positions,
+            name_map=self.name_map,
+        )
 
         # 모듈 초기화
         self.fe = FeatureEngineer(cfg)
@@ -247,7 +278,6 @@ class BacktestEngineV2:
             target_risk_per_trade=self.v2cfg.target_risk_per_trade,
             max_position_ratio=self.v2cfg.max_position_ratio,
         )
-        # ExitManager는 체제가 바뀔 때마다 파라미터 업데이트
         self.exit_manager = ExitManager(
             regime_params=REGIME_PARAMS[Regime.SIDEWAYS],
             enable_partial_tp=self.v2cfg.enable_partial_tp,
@@ -257,21 +287,26 @@ class BacktestEngineV2:
         )
         self.cash_manager = CashManager(target_cash_ratio=0.10)
 
-        # 포트폴리오 상태
         self.cash = self.cfg.portfolio.initial_capital
         self.positions: Dict[str, PositionV2] = {}
-
-        # 기록
+        self.pending_orders: List[PendingOrder] = []
         self.trades: List[Trade] = []
         self.portfolio_history: List[PortfolioSnapshot] = []
         self.regime_history: List[Tuple[pd.Timestamp, Regime]] = []
 
-        # 특징 생성
+        self.turnover_cache: Dict[str, float] = {
+            t: compute_avg_daily_turnover(df) for t, df in universe_data.items()
+        }
+
         logger.info("특징 생성 중 (v2)...")
         self.featured_data = self.fe.process_universe(universe_data)
         logger.info(f"특징 생성 완료: {len(self.featured_data)}개 종목")
 
-        # 시장 체제 시계열 사전 계산
+        all_dates: set = set()
+        for df in self.featured_data.values():
+            all_dates.update(df.index.tolist())
+        self.all_dates: List[pd.Timestamp] = sorted(all_dates)
+
         logger.info("시장 체제 사전 분류 중...")
         self._regime_series = self.regime_detector.detect(market_data)
 
@@ -382,64 +417,51 @@ class BacktestEngineV2:
     # ── 핵심: 백테스트 실행 ────────────────────────────────
 
     def run(self) -> BacktestResult:
-        """v2 백테스트 실행"""
-        all_dates = sorted(set().union(*[set(df.index) for df in self.featured_data.values()]))
-
+        """v2 백테스트 실행 (신호=종가, 체결=익일 시가)."""
+        all_dates = self.all_dates
         logger.info(f"v2 백테스트 시작: {all_dates[0].date()} ~ {all_dates[-1].date()} ({len(all_dates)}일)")
 
         for i, current_date in enumerate(all_dates):
-            date_data = self._get_price_at_date(current_date)
-            market_at_date = self.market_data[self.market_data.index <= current_date]
+            self._execute_pending_orders(current_date)
 
-            if not date_data:
+            close_prices = self._get_prices_at_date(current_date, "Close")
+            if not close_prices:
                 continue
 
-            # ── 현재 체제 조회 ─────────────────────────────
+            market_at_date = self.market_data[self.market_data.index <= current_date]
             regime_at_date = self._regime_series[self._regime_series.index <= current_date]
-            if regime_at_date.empty:
-                current_regime = Regime.SIDEWAYS
-            else:
-                current_regime = regime_at_date.iloc[-1]
-
+            current_regime = regime_at_date.iloc[-1] if not regime_at_date.empty else Regime.SIDEWAYS
             regime_params = REGIME_PARAMS[current_regime]
 
-            # ExitManager 파라미터 업데이트
             self.exit_manager.update_regime(regime_params)
             self.cash_manager.update_target(regime_params.target_cash_ratio)
-
             self.regime_history.append((current_date, current_regime))
 
-            # ── 기존 포지션 매도 처리 ──────────────────────
-            self._process_sells_v2(date_data, current_date)
+            self._queue_sells_v2(close_prices, current_date)
 
-            # ── 시장 급락 체크 ──────────────────────────────
             if self._is_market_crash(market_at_date):
-                self._emergency_sell_all(date_data, current_date)
-                self._record_snapshot(current_date, date_data, current_regime)
+                self._queue_emergency_sells(close_prices, current_date)
+                self._record_snapshot(current_date, close_prices, current_regime)
                 continue
 
-            # ── 신규 매수 ──────────────────────────────────
-            if (
-                regime_params.allow_new_entries and
-                len(self.positions) < regime_params.max_positions
-            ):
+            pending_buys = [o.ticker for o in self.pending_orders if o.order_type == "BUY"]
+            slots = regime_params.max_positions - len(self.positions) - len(pending_buys)
+            if regime_params.allow_new_entries and slots > 0:
                 score_df = self.scorer.score_all(
-                    {t: df for t, df in self.featured_data.items()
-                     if t not in self.positions},
+                    {t: df for t, df in self.featured_data.items() if t not in self.positions},
                     date=current_date,
                 )
                 if not score_df.empty:
                     top_stocks = self.scorer.get_top_stocks(score_df)
-                    self._process_buys_v2(
-                        top_stocks, date_data, market_at_date,
-                        current_date, current_regime, regime_params
+                    self._queue_buys_v2(
+                        top_stocks, close_prices, market_at_date,
+                        current_date, current_regime, regime_params, slots,
                     )
 
-            # ── 스냅샷 기록 ────────────────────────────────
-            self._record_snapshot(current_date, date_data, current_regime)
+            self._record_snapshot(current_date, close_prices, current_regime)
 
             if i % max(1, len(all_dates) // 10) == 0:
-                total = self._calc_total_value(date_data)
+                total = self._calc_total_value(close_prices)
                 logger.info(
                     f"  {i/len(all_dates)*100:.0f}% | {current_date.date()} | "
                     f"총자산: {total:,.0f}원 | 종목: {len(self.positions)}개 | "
@@ -454,210 +476,231 @@ class BacktestEngineV2:
             market_data=self.market_data,
         )
 
-    def _process_buys_v2(
+    def _execution_price_field(self) -> str:
+        return self.cfg.portfolio.execution_price_field
+
+    def _queue_order(self, order: PendingOrder):
+        if not self.cfg.portfolio.execution_on_next_day:
+            return
+        if next_trading_date(self.all_dates, order.signal_date) is None:
+            return
+        self.pending_orders = [
+            o for o in self.pending_orders
+            if not (o.ticker == order.ticker and o.order_type == order.order_type)
+        ]
+        self.pending_orders.append(order)
+
+    def _execute_pending_orders(self, exec_date: pd.Timestamp):
+        if not self.pending_orders:
+            return
+        price_field = self._execution_price_field()
+        orders = [o for o in self.pending_orders if o.signal_date < exec_date]
+        self.pending_orders = [o for o in self.pending_orders if o.signal_date >= exec_date]
+
+        for order in [o for o in orders if o.order_type == "SELL"]:
+            raw = get_execution_raw_price(self.featured_data, order.ticker, exec_date, price_field)
+            if raw is not None:
+                self._execute_sell_v2(
+                    order.ticker, raw, exec_date, order.reason,
+                    signal_date=order.signal_date, ratio=order.sell_ratio,
+                )
+
+        for order in [o for o in orders if o.order_type == "BUY"]:
+            if order.ticker in self.positions:
+                continue
+            raw = get_execution_raw_price(self.featured_data, order.ticker, exec_date, price_field)
+            if raw is not None:
+                regime = self._regime_at(order.signal_date)
+                self._execute_buy_v2(
+                    order.ticker, raw, exec_date, order.reason,
+                    signal_date=order.signal_date, score=order.score, regime=regime,
+                )
+
+    def _regime_at(self, date: pd.Timestamp) -> Regime:
+        s = self._regime_series[self._regime_series.index <= date]
+        return s.iloc[-1] if not s.empty else Regime.SIDEWAYS
+
+    def _queue_sells_v2(self, close_prices: Dict[str, float], signal_date: pd.Timestamp):
+        for ticker, pos in list(self.positions.items()):
+            if ticker not in close_prices:
+                self._queue_order(PendingOrder(ticker, "SELL", signal_date, "데이터 없음"))
+                continue
+            df_at = self.featured_data.get(ticker)
+            if df_at is not None:
+                df_at = df_at[df_at.index <= signal_date]
+            action, ratio, reason = self.exit_manager.check_exit(
+                ticker=ticker,
+                trailing_stop=pos.trailing_stop,
+                current_price=close_prices[ticker],
+                current_atr=self._get_atr(ticker, signal_date),
+                stock_df=df_at,
+                current_date=signal_date,
+                entry_price=pos.entry_price,
+            )
+            if action == "SELL_ALL":
+                self._queue_order(PendingOrder(ticker, "SELL", signal_date, reason, sell_ratio=1.0))
+            elif action == "SELL_PARTIAL":
+                self._queue_order(PendingOrder(ticker, "SELL", signal_date, reason, sell_ratio=ratio))
+
+    def _queue_emergency_sells(self, close_prices: Dict[str, float], signal_date: pd.Timestamp):
+        for ticker in list(self.positions.keys()):
+            if ticker in close_prices:
+                self._queue_order(PendingOrder(ticker, "SELL", signal_date, "시장 급락 긴급 청산"))
+
+    def _queue_buys_v2(
         self,
         top_stocks: pd.DataFrame,
-        date_data: Dict[str, float],
+        close_prices: Dict[str, float],
         market_data: pd.DataFrame,
-        current_date: pd.Timestamp,
+        signal_date: pd.Timestamp,
         regime: Regime,
         regime_params,
+        slots_available: int,
     ):
-        """v2 매수 처리"""
-        pcfg = self.cfg.portfolio
-        total_value = self._calc_total_value(date_data)
-        slots = regime_params.max_positions - len(self.positions)
-
-        # 투자 가능 금액 계산 (현금 관리 반영)
-        investable = self.cash_manager.get_investable_amount(
-            self.cash, total_value, slots
-        )
-
-        if investable < 10_000:  # 최소 투자 금액
-            return
-
-        atr_multiplier = self._get_atr_multiplier(regime)
+        pending_buys = [o.ticker for o in self.pending_orders if o.order_type == "BUY"]
+        held = list(self.positions.keys())
 
         for ticker, row in top_stocks.iterrows():
-            if slots <= 0 or self.cash < 100_000:
+            if slots_available <= 0:
                 break
-
-            if ticker not in date_data:
+            if ticker in self.positions or ticker in pending_buys or ticker not in close_prices:
                 continue
 
-            current_price = date_data[ticker]
-            current_atr = self._get_atr(ticker, current_date)
-
-            # v2 진입 필터
             ok, reason = self._check_entry_v2(
-                ticker, row["total_score"], current_date,
-                regime, regime_params, market_data
+                ticker, row["total_score"], signal_date, regime, regime_params, market_data,
             )
             if not ok:
                 continue
 
-            # 변동성 비례 포지션 사이징
-            shares, invest_amount = self.position_sizer.calc_position_size(
-                capital=self.cash,
-                current_price=current_price,
-                atr=current_atr if current_atr > 0 else current_price * 0.02,
-                atr_stop_multiplier=atr_multiplier,
-                regime_multiplier=regime_params.position_size_multiplier,
-            )
-
-            # 투자 가능 금액 한도 적용
-            if invest_amount > investable:
-                shares = int(investable / current_price)
-                invest_amount = shares * current_price
-
-            if shares <= 0:
+            can, sector, count = self.sector_limiter.can_add(ticker, held, pending_buys)
+            if not can:
+                self.sector_limiter.log_skip(
+                    signal_date, ticker, self.name_map.get(ticker, ticker), sector, count,
+                )
                 continue
 
-            # 수수료 포함 총 비용
-            price_with_slip = current_price * (1 + pcfg.slippage)
-            cost = shares * price_with_slip
-            fee = cost * pcfg.commission
-            total_cost = cost + fee
-
-            if total_cost > self.cash:
-                continue
-
-            # Trailing Stop 초기화
-            initial_stop = price_with_slip - current_atr * atr_multiplier
-            trailing_stop = TrailingStopState(
-                ticker=ticker,
-                entry_price=price_with_slip,
-                atr_at_entry=current_atr,
-                atr_multiplier=atr_multiplier,
-                highest_price=price_with_slip,
-                current_stop=initial_stop,
-            )
-
-            # 포지션 추가
-            self.cash -= total_cost
-            self.positions[ticker] = PositionV2(
-                ticker=ticker,
-                entry_price=price_with_slip,
-                entry_date=current_date,
-                shares=shares,
-                cost=total_cost,
-                trailing_stop=trailing_stop,
-            )
-
-            self.trades.append(Trade(
-                ticker=ticker, trade_type="BUY",
-                date=current_date, price=price_with_slip, shares=shares,
-                amount=cost, fee=fee, profit=0.0,
-                reason=f"v2|{regime.value}|점수:{row['total_score']:.1f}",
+            self._queue_order(PendingOrder(
+                ticker=ticker, order_type="BUY", signal_date=signal_date,
+                reason=reason, score=float(row["total_score"]),
             ))
+            pending_buys.append(ticker)
+            slots_available -= 1
 
-            slots -= 1
-            logger.debug(f"  [v2] 매수: {ticker} | {regime.value} | stop: {initial_stop:,.0f}")
+    def _execute_buy_v2(
+        self,
+        ticker: str,
+        raw_price: float,
+        exec_date: pd.Timestamp,
+        reason: str,
+        signal_date: pd.Timestamp,
+        score: float,
+        regime: Regime,
+    ):
+        total_value = self.cash + sum(
+            p.shares * p.entry_price for p in self.positions.values()
+        )
+        slots = max(1, REGIME_PARAMS[regime].max_positions - len(self.positions))
+        investable = self.cash_manager.get_investable_amount(self.cash, total_value, slots)
+        if investable < 10_000:
+            return
 
-    def _process_sells_v2(self, date_data: Dict[str, float], current_date: pd.Timestamp):
-        """v2 매도 처리 (Trailing Stop + 분할 익절)"""
-        to_sell = []
-        to_partial = []
+        current_atr = self._get_atr(ticker, signal_date)
+        atr_mult = self._get_atr_multiplier(regime)
+        shares, _ = self.position_sizer.calc_position_size(
+            capital=self.cash,
+            current_price=raw_price,
+            atr=current_atr if current_atr > 0 else raw_price * 0.02,
+            atr_stop_multiplier=atr_mult,
+            regime_multiplier=REGIME_PARAMS[regime].position_size_multiplier,
+        )
+        if shares <= 0:
+            return
 
-        for ticker, pos in list(self.positions.items()):
-            if ticker not in date_data:
-                to_sell.append((ticker, "데이터 없음", 1.0))
-                continue
+        avg_turnover = self.turnover_cache.get(ticker, 0.0)
+        exec_result = self.cost_calc.calc_buy(raw_price, shares, avg_turnover)
+        total_cost = exec_result.gross_amount + exec_result.fee
+        if total_cost > self.cash:
+            shares = int(self.cash / (exec_result.execution_price * 1.001))
+            if shares <= 0:
+                return
+            exec_result = self.cost_calc.calc_buy(raw_price, shares, avg_turnover)
+            total_cost = exec_result.gross_amount + exec_result.fee
 
-            current_price = date_data[ticker]
-            current_atr = self._get_atr(ticker, current_date)
-            df_at = self.featured_data.get(ticker)
-            if df_at is not None:
-                df_at = df_at[df_at.index <= current_date]
+        initial_stop = exec_result.execution_price - current_atr * atr_mult
+        trailing_stop = TrailingStopState(
+            ticker=ticker,
+            entry_price=exec_result.execution_price,
+            atr_at_entry=current_atr,
+            atr_multiplier=atr_mult,
+            highest_price=exec_result.execution_price,
+            current_stop=initial_stop,
+        )
 
-            action, ratio, reason = self.exit_manager.check_exit(
-                ticker=ticker,
-                trailing_stop=pos.trailing_stop,
-                current_price=current_price,
-                current_atr=current_atr,
-                stock_df=df_at,
-                current_date=current_date,
-                entry_price=pos.entry_price,
-            )
-
-            if action == "SELL_ALL":
-                to_sell.append((ticker, reason, 1.0))
-            elif action == "SELL_PARTIAL":
-                to_partial.append((ticker, reason, ratio))
-
-        for ticker, reason, ratio in to_sell:
-            self._execute_sell_v2(ticker, date_data.get(ticker, 0), current_date, reason, ratio=1.0)
-
-        for ticker, reason, ratio in to_partial:
-            self._execute_sell_v2(ticker, date_data.get(ticker, 0), current_date, reason, ratio=ratio)
+        self.cash -= total_cost
+        self.positions[ticker] = PositionV2(
+            ticker=ticker,
+            entry_price=exec_result.execution_price,
+            entry_date=exec_date,
+            shares=shares,
+            cost=total_cost,
+            trailing_stop=trailing_stop,
+        )
+        self.trades.append(build_trade_record(
+            ticker, "BUY", signal_date, exec_date, shares, exec_result,
+            reason=f"v2|{regime.value}|점수:{score:.1f}|{reason}",
+        ))
 
     def _execute_sell_v2(
         self,
         ticker: str,
-        current_price: float,
-        current_date: pd.Timestamp,
+        raw_price: float,
+        exec_date: pd.Timestamp,
         reason: str,
+        signal_date: Optional[pd.Timestamp] = None,
         ratio: float = 1.0,
     ):
-        """분할 매도 지원 매도 실행"""
         if ticker not in self.positions:
             return
-
         pos = self.positions[ticker]
-        pcfg = self.cfg.portfolio
-        sell_price = current_price * (1 - pcfg.slippage)
-
-        # 매도 수량 계산 (분할 매도 시 비율 적용)
+        signal_date = signal_date or exec_date
         sell_shares = max(1, int(pos.shares * ratio))
+        sell_shares = min(sell_shares, pos.shares)
 
-        gross_revenue = sell_shares * sell_price
-        fee = gross_revenue * pcfg.commission
-        tax = gross_revenue * pcfg.tax
-        net_revenue = gross_revenue - fee - tax
-
-        # 비례 원가
+        exec_result = self.cost_calc.calc_sell(
+            raw_price, sell_shares, self.turnover_cache.get(ticker, 0.0),
+        )
+        net_revenue = exec_result.gross_amount - exec_result.fee - exec_result.tax
         cost_ratio = sell_shares / pos.shares
         sell_cost = pos.cost * cost_ratio
         profit = net_revenue - sell_cost
-        profit_rate = profit / sell_cost
+        profit_rate = profit / sell_cost if sell_cost > 0 else 0.0
 
         self.cash += net_revenue
-
         if ratio >= 1.0 or sell_shares >= pos.shares:
-            # 전량 매도
             del self.positions[ticker]
         else:
-            # 분할 매도 후 잔여 포지션 유지
-            remaining_shares = pos.shares - sell_shares
-            remaining_cost = pos.cost * (1 - cost_ratio)
             self.positions[ticker] = PositionV2(
                 ticker=ticker,
                 entry_price=pos.entry_price,
                 entry_date=pos.entry_date,
-                shares=remaining_shares,
-                cost=remaining_cost,
+                shares=pos.shares - sell_shares,
+                cost=pos.cost * (1 - cost_ratio),
                 trailing_stop=pos.trailing_stop,
             )
 
-        self.trades.append(Trade(
-            ticker=ticker, trade_type="SELL",
-            date=current_date, price=sell_price,
-            shares=sell_shares, amount=gross_revenue,
-            fee=fee + tax, profit=profit, profit_rate=profit_rate,
-            reason=reason,
+        self.trades.append(build_trade_record(
+            ticker, "SELL", signal_date, exec_date, sell_shares, exec_result,
+            reason=reason, profit=profit, profit_rate=profit_rate,
         ))
 
-    def _emergency_sell_all(self, date_data, current_date):
-        for ticker in list(self.positions.keys()):
-            price = date_data.get(ticker, 0)
-            if price > 0:
-                self._execute_sell_v2(ticker, price, current_date, "시장 급락 긴급 청산")
-
-    def _get_price_at_date(self, date):
+    def _get_prices_at_date(self, date: pd.Timestamp, field: str = "Close") -> Dict[str, float]:
+        """특정 날짜의 가격 딕셔너리."""
         result = {}
         for ticker, df in self.featured_data.items():
-            if date in df.index:
-                result[ticker] = float(df.loc[date, "Close"])
+            if date in df.index and field in df.columns:
+                val = df.loc[date, field]
+                if not pd.isna(val) and val > 0:
+                    result[ticker] = float(val)
         return result
 
     def _calc_total_value(self, date_data):
@@ -758,68 +801,114 @@ def compare_strategies(result_v1, result_v2):
     print("=" * 60)
 
 
-# ──────────────────────────────────────────────────────────────
-# 실행 테스트 (v1 vs v2 비교)
-# ──────────────────────────────────────────────────────────────
+def run_v1_v2_real_comparison(
+    start_date: str = "2020-01-01",
+    end_date: str = "2024-12-31",
+    cfg=None,
+) -> pd.DataFrame:
+    """
+    KOSPI200 실데이터로 v1 vs v2 백테스트 비교.
 
-if __name__ == "__main__":
-    from backtest import BacktestEngine
-    from config import Config
+    동일 universe·기간·초기자본·섹터맵을 사용합니다.
+    결과는 results/v1_vs_v2_real.csv 에 저장됩니다.
+    """
+    import os
+    from copy import deepcopy
+    from data_collector import DataCollector
+    from backtest import compare_cost_impact, metrics_row
 
-    cfg = Config()
-    n_days = 800
-    dates = pd.date_range("2022-01-03", periods=n_days, freq="B")
+    os.makedirs("results", exist_ok=True)
+    cfg = cfg or deepcopy(config)
+    cfg.data.start_date = start_date
+    cfg.data.end_date = end_date
+    cfg.data.universe = "KOSPI200"
 
-    # ── 재현 가능한 시드 (numpy Generator 사용) ──────────
-    rng = np.random.default_rng(2024)
+    print("=" * 70)
+    print(f"  KOSPI200 실데이터 v1 vs v2 비교 ({start_date} ~ {end_date})")
+    print("=" * 70)
 
-    # ── 종목 생성 (강상승 12 / 약상승 10 / 횡보 5 / 하락 3) ──
-    universe = {}
-    patterns = ([(0.0007, 0.009)] * 12 + [(0.0003, 0.010)] * 10 +
-                [(0.0001, 0.009)] * 5 + [(-0.0002, 0.012)] * 3)
-    for i, (trend, vol) in enumerate(patterns):
-        ret = trend + rng.standard_normal(n_days) * vol
-        price = 30000 * np.exp(np.cumsum(ret))
-        df = pd.DataFrame({
-            "Open":   price * (1 - rng.uniform(0, 0.003, n_days)),
-            "High":   price * (1 + rng.uniform(0.002, 0.010, n_days)),
-            "Low":    price * (1 - rng.uniform(0.002, 0.010, n_days)),
-            "Close":  price,
-            "Volume": rng.integers(600_000, 3_000_000, n_days),
-        }, index=dates)
-        universe[f"A{i+1:05d}"] = df
+    collector = DataCollector(cfg)
+    universe_raw = collector.get_universe_data(start_date, end_date, "KOSPI200")
+    if not universe_raw:
+        raise RuntimeError(
+            "데이터 수집 실패. pip install pykrx 후 네트워크 연결을 확인하세요."
+        )
 
-    # ── KOSPI 지수 (전반 상승 / 중간 조정 / 후반 상승) ──
-    k = np.zeros(n_days)
-    k[:300]  = 0.0006 + rng.standard_normal(300) * 0.006   # 상승
-    k[300:500] = -0.0003 + rng.standard_normal(200) * 0.009  # 조정
-    k[500:]  = 0.0007 + rng.standard_normal(300) * 0.007   # 상승
-    kospi_price = 2500 * np.exp(np.cumsum(k))
-    market_data = pd.DataFrame({
-        "Open": kospi_price * 0.999, "High": kospi_price * 1.004,
-        "Low":  kospi_price * 0.996, "Close": kospi_price,
-        "Volume": np.zeros(n_days),
-    }, index=dates)
+    universe_raw = collector.filter_by_liquidity(universe_raw)
+    universe_data, common_dates = DataCollector.align_universe_dates(universe_raw)
+    if not universe_data:
+        raise RuntimeError("공통 거래일이 없어 백테스트를 실행할 수 없습니다.")
 
-    print("=" * 60)
-    print("  v1 기존 전략 백테스트 중...")
-    print("=" * 60)
-    engine_v1 = BacktestEngine(universe, market_data, cfg)
+    market_data = collector.get_index_data("1001", start_date, end_date)
+    if market_data.empty:
+        raise RuntimeError("KOSPI 지수 데이터 수집 실패")
+
+    # 공통 날짜로 시장 데이터 정렬
+    market_data = market_data.loc[
+        market_data.index.isin(common_dates)
+    ].sort_index()
+
+    tickers = list(universe_data.keys())
+    sector_map = collector.get_sector_map(tickers, end_date.replace("-", ""))
+    name_map = collector.get_name_map(tickers)
+
+    print(f"  유니버스: {len(universe_data)}종목 | 공통 거래일: {len(common_dates)}일")
+
+    print("\n[v1 기존 전략 백테스트]")
+    engine_v1 = BacktestEngine(
+        universe_data, market_data, cfg,
+        sector_map=sector_map, name_map=name_map,
+    )
     result_v1 = engine_v1.run()
 
-    print("\n" + "=" * 60)
-    print("  v2 개선 전략 백테스트 중...")
-    print("=" * 60)
-    engine_v2 = BacktestEngineV2(universe, market_data, cfg)
+    print("\n[v2 개선 전략 백테스트]")
+    engine_v2 = BacktestEngineV2(
+        universe_data, market_data, cfg,
+        sector_map=sector_map, name_map=name_map,
+    )
     result_v2 = engine_v2.run()
 
-    print("\n[v1 기존 전략 결과]")
     print(result_v1.summary())
-
-    print("\n[v2 개선 전략 결과]")
     print(result_v2.summary())
+    compare_df = print_comparison_table(result_v1, result_v2)
 
-    compare_strategies(result_v1, result_v2)
+    compare_df["data_source"] = "KOSPI200_real"
+    compare_df["start_date"] = start_date
+    compare_df["end_date"] = end_date
+    compare_df["universe_size"] = len(universe_data)
+    out_path = "results/v1_vs_v2_real.csv"
+    compare_df.to_csv(out_path, index=False, encoding="utf-8-sig")
+    print(f"\n결과 저장: {out_path}")
+
+    print("\n[거래비용 영향 분석 — v2 기준]")
+    compare_cost_impact(universe_data, market_data, cfg, sector_map, name_map)
+
+    if engine_v2.sector_limiter.skip_logs:
+        skip_df = pd.DataFrame(engine_v2.sector_limiter.skip_logs)
+        skip_path = "results/sector_skip_log.csv"
+        skip_df.to_csv(skip_path, index=False, encoding="utf-8-sig")
+        print(f"섹터 skip 로그: {skip_path} ({len(skip_df)}건)")
 
     print("\n[v2 시장 체제 분포]")
     print(engine_v2.get_regime_distribution())
+
+    return compare_df
+
+
+# ──────────────────────────────────────────────────────────────
+# 실행
+# ──────────────────────────────────────────────────────────────
+
+if __name__ == "__main__":
+    import argparse
+
+    parser = argparse.ArgumentParser(description="v1 vs v2 백테스트 비교")
+    parser.add_argument("--mode", choices=["real", "demo"], default="real")
+    parser.add_argument("--start", default="2020-01-01")
+    parser.add_argument("--end", default="2024-12-31")
+    args = parser.parse_args()
+
+    if args.mode == "real":
+        run_v1_v2_real_comparison(args.start, args.end)
+    else:
+        print("데모 모드는 python3 main.py --mode demo 를 사용하세요.")

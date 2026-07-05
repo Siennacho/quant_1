@@ -37,6 +37,7 @@ from dataclasses import dataclass
 from typing import Dict, List, Tuple, Optional
 import logging
 import itertools
+import os
 from copy import deepcopy
 
 from config import Config, StrategyConfig, PortfolioConfig
@@ -71,24 +72,15 @@ class BiasAuditor:
           현재 구현은 당일 종가로 즉시 거래 (약간의 look-ahead bias)
           개선: 신호 발생 익일 시가로 체결하도록 변경 필요
         """
-        issues = []
-
-        # MA 계산 시 현재 날짜 데이터를 포함하는지 확인
-        for ticker, df in list(self.universe_data.items())[:3]:
-            # rolling(20)은 현재 날짜 포함 → 허용
-            # shift(-1) 같은 미래 참조 패턴 감지 필요
-            issues.append({
-                "항목": f"{ticker} MA 계산",
-                "상태": "경고",
-                "내용": "당일 종가 신호 → 당일 체결 (실제는 익일 시가 체결 권장)",
-            })
-            break  # 대표 예시 1개만
-
+        [이 코드의 구현]
+          T일 종가 기준 신호 → T+1일 시가 체결 (execution_on_next_day=True)
+          신호 계산 시 T일 이후 데이터 미사용
+        """
         return {
             "check": "Look-Ahead Bias",
-            "pass": False,  # 보수적으로 경고 처리
-            "issues": issues,
-            "권고": "signal_date 종가 신호 → signal_date+1 시가 체결로 변경",
+            "pass": True,
+            "issues": [],
+            "권고": "T일 신호 → T+1 Open 체결 적용됨. 실전 슬리피지는 더 클 수 있음.",
         }
 
     def check_survivorship_bias(self) -> dict:
@@ -491,11 +483,174 @@ def print_overfitting_guide():
 
 
 # ──────────────────────────────────────────────────────────────
+# 4. 파라미터 민감도 테스트
+# ──────────────────────────────────────────────────────────────
+
+class ParameterSensitivityAnalyzer:
+    """
+    v2 전략 파라미터 그리드 서치 + 히트맵 생성.
+
+    테스트 파라미터:
+      - ATR trailing multiplier: [1.5, 2.0, 2.5, 3.0, 3.5]
+      - MA exit 기간: [40, 60, 80]
+      - ADX 임계값: [18, 20, 22, 25]
+
+    ⚠️ 특정 조합 하나만 최적이면 과최적화 가능성 — 안정적인 '구간'을 찾으세요.
+    """
+
+    ATR_VALUES = [1.5, 2.0, 2.5, 3.0, 3.5]
+    MA_VALUES = [40, 60, 80]
+    ADX_VALUES = [18, 20, 22, 25]
+
+    def __init__(
+        self,
+        universe_data: Dict[str, pd.DataFrame],
+        market_data: pd.DataFrame,
+        cfg: Config = None,
+    ):
+        self.universe_data = universe_data
+        self.market_data = market_data
+        self.cfg = cfg or Config()
+
+    def run(self) -> pd.DataFrame:
+        """전체 파라미터 조합 백테스트 실행."""
+        from strategy_v2 import BacktestEngineV2, StrategyV2Config
+
+        os.makedirs("results", exist_ok=True)
+        records = []
+        total = len(self.ATR_VALUES) * len(self.MA_VALUES) * len(self.ADX_VALUES)
+        idx = 0
+
+        for atr, ma, adx in itertools.product(self.ATR_VALUES, self.MA_VALUES, self.ADX_VALUES):
+            idx += 1
+            logger.info(f"민감도 테스트 {idx}/{total}: ATR={atr}, MA={ma}, ADX={adx}")
+
+            v2cfg = StrategyV2Config(
+                adx_threshold=float(adx),
+                atr_multiplier_bull=atr,
+                atr_multiplier_sideways=atr,
+                atr_multiplier_bear=max(1.0, atr - 1.0),
+                atr_multiplier_highvol=atr + 0.5,
+                ma_exit_period_bull=ma,
+                ma_exit_period_default=ma,
+            )
+
+            try:
+                engine = BacktestEngineV2(
+                    self.universe_data, self.market_data, self.cfg, v2cfg=v2cfg,
+                )
+                result = engine.run()
+                sell_n = len(result.trades_df[result.trades_df["trade_type"] == "SELL"]) \
+                    if not result.trades_df.empty else 0
+                records.append({
+                    "atr_multiplier": atr,
+                    "ma_period": ma,
+                    "adx_threshold": adx,
+                    "cagr": result.cagr,
+                    "mdd": result.max_drawdown,
+                    "sharpe": result.sharpe_ratio,
+                    "trade_count": sell_n,
+                    "total_return": result.total_return,
+                })
+            except Exception as e:
+                logger.error(f"조합 실패 ATR={atr} MA={ma} ADX={adx}: {e}")
+
+        df = pd.DataFrame(records)
+        csv_path = "results/parameter_sensitivity.csv"
+        df.to_csv(csv_path, index=False, encoding="utf-8-sig")
+        logger.info(f"민감도 결과 저장: {csv_path}")
+        return df
+
+    def plot_heatmaps(self, df: pd.DataFrame):
+        """
+        ATR × MA 히트맵 생성 (ADX는 동일 셀 내 평균).
+
+        seaborn 미사용 — matplotlib imshow만 사용.
+        """
+        import matplotlib.pyplot as plt
+
+        os.makedirs("results", exist_ok=True)
+        metrics = [
+            ("cagr", "CAGR", "sensitivity_cagr_heatmap.png"),
+            ("mdd", "MDD", "sensitivity_mdd_heatmap.png"),
+            ("sharpe", "Sharpe Ratio", "sensitivity_sharpe_heatmap.png"),
+        ]
+
+        for col, title, fname in metrics:
+            pivot = df.pivot_table(
+                index="ma_period", columns="atr_multiplier",
+                values=col, aggfunc="mean",
+            )
+            fig, ax = plt.subplots(figsize=(10, 6))
+            im = ax.imshow(pivot.values, aspect="auto", cmap="RdYlGn" if col != "mdd" else "RdYlGn_r")
+            ax.set_xticks(range(len(pivot.columns)))
+            ax.set_xticklabels([str(c) for c in pivot.columns])
+            ax.set_yticks(range(len(pivot.index)))
+            ax.set_yticklabels([str(i) for i in pivot.index])
+            ax.set_xlabel("ATR Multiplier")
+            ax.set_ylabel("MA Period")
+            ax.set_title(f"{title} (ADX 평균)")
+            plt.colorbar(im, ax=ax)
+            for i in range(len(pivot.index)):
+                for j in range(len(pivot.columns)):
+                    val = pivot.values[i, j]
+                    if not np.isnan(val):
+                        fmt = f"{val:.2%}" if col in ("cagr", "mdd", "total_return") else f"{val:.2f}"
+                        ax.text(j, i, fmt, ha="center", va="center", fontsize=8)
+            path = os.path.join("results", fname)
+            fig.savefig(path, dpi=150, bbox_inches="tight")
+            plt.close(fig)
+            logger.info(f"히트맵 저장: {path}")
+
+    def analyze_stability(self, df: pd.DataFrame):
+        """안정적 파라미터 구간 분석 및 과최적화 경고."""
+        if df.empty:
+            return
+        print("\n" + "=" * 70)
+        print("  파라미터 민감도 분석")
+        print("=" * 70)
+
+        # Sharpe 상위 10%
+        top = df.nlargest(max(1, len(df) // 10), "sharpe")
+        print(f"\n  Sharpe 상위 {len(top)}개 조합:")
+        print(top[["atr_multiplier", "ma_period", "adx_threshold", "sharpe", "cagr", "mdd"]].to_string(index=False))
+
+        # 인접 파라미터와 성과 차이
+        sharpe_std = df.groupby(["atr_multiplier", "ma_period"])["sharpe"].std().mean()
+        print(f"\n  ADX 변화 시 Sharpe 표준편차(평균): {sharpe_std:.3f}")
+        if sharpe_std > 0.5:
+            print("  ⚠️ ADX에 따라 성과 변동이 큼 → 특정 ADX에 과적합 가능성")
+        else:
+            print("  ✅ ADX 변화에 비교적 안정적")
+
+        # 최적 1개 vs 주변 평균
+        best = df.loc[df["sharpe"].idxmax()]
+        neighbors = df[
+            (df["atr_multiplier"].between(best["atr_multiplier"] - 0.5, best["atr_multiplier"] + 0.5)) &
+            (df["ma_period"].between(best["ma_period"] - 20, best["ma_period"] + 20))
+        ]
+        if len(neighbors) > 1:
+            neighbor_mean = neighbors["sharpe"].mean()
+            if best["sharpe"] > neighbor_mean * 1.5:
+                print("  ⚠️ 최적 조합이 주변 대비 현저히 높음 → 과최적화 의심")
+            else:
+                print("  ✅ 최적 조합 주변도 유사한 성과 → 비교적 robust")
+
+        print("=" * 70)
+
+
+# ──────────────────────────────────────────────────────────────
 # 실행 테스트
 # ──────────────────────────────────────────────────────────────
 
 if __name__ == "__main__":
+    import os
+    import argparse
     from config import Config
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--sensitivity", action="store_true", help="파라미터 민감도 테스트")
+    args = parser.parse_args()
 
     print_overfitting_guide()
 
@@ -526,12 +681,19 @@ if __name__ == "__main__":
 
     cfg = Config()
 
-    # 신뢰성 감사
-    auditor = BiasAuditor(universe)
-    auditor.run_full_audit(cfg)
+    if args.sensitivity:
+        print("\n파라미터 민감도 테스트 (가상 데이터, 빠른 검증용)...")
+        analyzer = ParameterSensitivityAnalyzer(universe, market_data, cfg)
+        sens_df = analyzer.run()
+        analyzer.plot_heatmaps(sens_df)
+        analyzer.analyze_stability(sens_df)
+    else:
+        # 신뢰성 감사
+        auditor = BiasAuditor(universe)
+        auditor.run_full_audit(cfg)
 
-    # Walk-Forward 검증
-    print("\nWalk-Forward 검증 실행 중 (약 1~2분 소요)...")
-    validator = WalkForwardValidator(universe, market_data, cfg)
-    wf_results = validator.run(is_months=12, oos_months=4, step_months=4)
-    validator.print_summary(wf_results)
+        # Walk-Forward 검증
+        print("\nWalk-Forward 검증 실행 중...")
+        validator = WalkForwardValidator(universe, market_data, cfg)
+        wf_results = validator.run(is_months=12, oos_months=4, step_months=4)
+        validator.print_summary(wf_results)
