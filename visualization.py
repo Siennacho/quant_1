@@ -13,6 +13,8 @@ Features / 주요 기능:
 
 import numpy as np
 import pandas as pd
+import matplotlib
+matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import matplotlib.patches as mpatches
 import matplotlib.gridspec as gridspec
@@ -21,11 +23,7 @@ from typing import Dict, List, Optional
 import os
 import logging
 
-# Korean font config (macOS) / 한글 폰트 설정 (macOS 기준)
-plt.rcParams["font.family"] = "AppleGothic"
-plt.rcParams["axes.unicode_minus"] = False  # Prevent minus sign rendering issues / 마이너스 기호 깨짐 방지
-
-# Color palette / 색상 팔레트
+# Default matplotlib style
 COLORS = {
     "strategy": "#2196F3",   # Strategy return: blue / 전략 수익률: 파란색
     "kospi": "#FF5722",      # KOSPI: orange / KOSPI: 주황색
@@ -74,7 +72,7 @@ class BacktestVisualizer:
         """
         fig, axes = plt.subplots(2, 1, figsize=(14, 9),
                                   gridspec_kw={"height_ratios": [3, 1]})
-        fig.suptitle("전략 누적 수익률 vs KOSPI", fontsize=16, fontweight="bold")
+        fig.suptitle("Strategy Cumulative Returns vs KOSPI", fontsize=16, fontweight="bold")
 
         portfolio_df = self.result.portfolio_df
         market_data = self.result.market_data
@@ -99,7 +97,7 @@ class BacktestVisualizer:
 
         ax1 = axes[0]
         ax1.plot(strategy_returns.index, strategy_returns.values,
-                 color=COLORS["strategy"], linewidth=2, label="전략")
+                 color=COLORS["strategy"], linewidth=2, label="Strategy")
 
         if not kospi_returns.empty:
             ax1.plot(kospi_returns.index, kospi_returns.values,
@@ -114,16 +112,16 @@ class BacktestVisualizer:
                           where=(strategy_returns.values < 0),
                           alpha=0.1, color=COLORS["drawdown"])
 
-        ax1.set_ylabel("누적 수익률 (%)", fontsize=11)
+        ax1.set_ylabel("Cumulative Return (%)", fontsize=11)
         ax1.legend(fontsize=11)
         ax1.grid(True, alpha=0.3)
         ax1.yaxis.set_major_formatter(plt.FuncFormatter(lambda x, _: f"{x:+.1f}%"))
 
         # Display performance summary text / 성과 요약 텍스트 표시
         summary_text = (
-            f"총 수익률: {self.result.total_return:+.1%}\n"
+            f"Total Return: {self.result.total_return:+.1%}\n"
             f"CAGR: {self.result.cagr:+.1%}\n"
-            f"샤프: {self.result.sharpe_ratio:.2f}\n"
+            f"Sharpe: {self.result.sharpe_ratio:.2f}\n"
             f"MDD: {self.result.max_drawdown:.1%}"
         )
         ax1.text(0.02, 0.95, summary_text, transform=ax1.transAxes,
@@ -137,8 +135,8 @@ class BacktestVisualizer:
 
         ax2.fill_between(drawdown.index, drawdown.values, 0,
                           color=COLORS["drawdown"], alpha=0.5)
-        ax2.set_ylabel("낙폭 (%)", fontsize=10)
-        ax2.set_xlabel("날짜", fontsize=10)
+        ax2.set_ylabel("Drawdown (%)", fontsize=10)
+        ax2.set_xlabel("Date", fontsize=10)
         ax2.grid(True, alpha=0.3)
         ax2.yaxis.set_major_formatter(plt.FuncFormatter(lambda x, _: f"{x:.1f}%"))
 
@@ -165,7 +163,7 @@ class BacktestVisualizer:
             return
 
         fig, axes = plt.subplots(2, 1, figsize=(14, 8))
-        fig.suptitle("포트폴리오 구성 변화", fontsize=15, fontweight="bold")
+        fig.suptitle("Portfolio Composition Over Time", fontsize=15, fontweight="bold")
 
         # Top: stacked asset composition chart / 위: 자산 구성 스택 차트
         ax1 = axes[0]
@@ -173,23 +171,23 @@ class BacktestVisualizer:
             portfolio_df.index,
             portfolio_df["cash"],
             portfolio_df["positions_value"],
-            labels=["현금", "주식 평가액"],
+            labels=["Cash", "Equity Value"],
             colors=[COLORS["cash"], COLORS["strategy"]],
             alpha=0.7,
         )
-        ax1.set_ylabel("자산 (원)", fontsize=11)
+        ax1.set_ylabel("Assets (KRW)", fontsize=11)
         ax1.legend(loc="upper left", fontsize=10)
         ax1.grid(True, alpha=0.3)
         ax1.yaxis.set_major_formatter(
-            plt.FuncFormatter(lambda x, _: f"{x/1e6:.0f}백만")
+            plt.FuncFormatter(lambda x, _: f"{x/1e6:.0f}M")
         )
 
         # Bottom: number of holdings / 아래: 보유 종목 수
         ax2 = axes[1]
         ax2.bar(portfolio_df.index, portfolio_df["num_positions"],
                 color=COLORS["strategy"], alpha=0.6, width=1)
-        ax2.set_ylabel("보유 종목 수", fontsize=11)
-        ax2.set_xlabel("날짜", fontsize=11)
+        ax2.set_ylabel("Number of Holdings", fontsize=11)
+        ax2.set_xlabel("Date", fontsize=11)
         ax2.grid(True, alpha=0.3)
         ax2.yaxis.set_major_locator(plt.MaxNLocator(integer=True))
 
@@ -219,7 +217,7 @@ class BacktestVisualizer:
             return
 
         fig, axes = plt.subplots(2, 2, figsize=(16, 12))
-        fig.suptitle("거래 분석", fontsize=15, fontweight="bold")
+        fig.suptitle("Trade Analysis", fontsize=15, fontweight="bold")
 
         # (1) Per-stock profit contribution (top 15) / 종목별 수익 기여도 (상위 15개)
         ax1 = axes[0, 0]
@@ -230,8 +228,8 @@ class BacktestVisualizer:
                   for v in top_tickers.values]
         bars = ax1.barh(top_tickers.index, top_tickers.values / 1000,
                         color=colors, alpha=0.8)
-        ax1.set_xlabel("수익 (천 원)", fontsize=10)
-        ax1.set_title("종목별 수익 기여도 (상위 15개)", fontsize=11)
+        ax1.set_xlabel("Profit (K KRW)", fontsize=10)
+        ax1.set_title("Profit Contribution by Ticker (Top 15)", fontsize=11)
         ax1.axvline(x=0, color="black", linewidth=0.8)
         ax1.grid(True, alpha=0.3, axis="x")
 
@@ -242,10 +240,10 @@ class BacktestVisualizer:
                  edgecolor="white", alpha=0.7)
         ax2.axvline(x=0, color=COLORS["drawdown"], linewidth=2, linestyle="--")
         ax2.axvline(x=profit_rates.mean(), color="orange",
-                    linewidth=2, linestyle="-", label=f"평균: {profit_rates.mean():.1f}%")
-        ax2.set_xlabel("수익률 (%)", fontsize=10)
-        ax2.set_ylabel("거래 횟수", fontsize=10)
-        ax2.set_title("수익률 분포", fontsize=11)
+                    linewidth=2, linestyle="-", label=f"Mean: {profit_rates.mean():.1f}%")
+        ax2.set_xlabel("Return (%)", fontsize=10)
+        ax2.set_ylabel("Trade Count", fontsize=10)
+        ax2.set_title("Return Distribution", fontsize=11)
         ax2.legend(fontsize=9)
         ax2.grid(True, alpha=0.3)
 
@@ -260,9 +258,9 @@ class BacktestVisualizer:
         ax3.fill_between(sell_trades_sorted["date"], cumulative_profit / 1000, 0,
                           where=(cumulative_profit < 0), alpha=0.2, color=COLORS["drawdown"])
         ax3.axhline(y=0, color="black", linewidth=0.8)
-        ax3.set_xlabel("날짜", fontsize=10)
-        ax3.set_ylabel("누적 수익 (천 원)", fontsize=10)
-        ax3.set_title("누적 실현 수익", fontsize=11)
+        ax3.set_xlabel("Date", fontsize=10)
+        ax3.set_ylabel("Cumulative Profit (K KRW)", fontsize=10)
+        ax3.set_title("Cumulative Realized Profit", fontsize=11)
         ax3.grid(True, alpha=0.3)
 
         # (4) Sell reason distribution pie chart / 매도 이유 분포 파이차트
@@ -272,7 +270,7 @@ class BacktestVisualizer:
                 labels=[r[:15] for r in reason_counts.index],
                 autopct="%1.1f%%",
                 colors=plt.cm.Set3(np.linspace(0, 1, len(reason_counts))))
-        ax4.set_title("매도 이유 분포", fontsize=11)
+        ax4.set_title("Sell Reason Distribution", fontsize=11)
 
         plt.tight_layout()
 
@@ -313,11 +311,11 @@ class BacktestVisualizer:
             return
 
         pivot = df_monthly.pivot(index="year", columns="month", values="return")
-        pivot.columns = ["1월", "2월", "3월", "4월", "5월", "6월",
-                         "7월", "8월", "9월", "10월", "11월", "12월"]
+        pivot.columns = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                         "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 
         fig, ax = plt.subplots(figsize=(14, max(4, len(pivot) * 0.8)))
-        fig.suptitle("월별 수익률 히트맵", fontsize=14, fontweight="bold")
+        fig.suptitle("Monthly Return Heatmap", fontsize=14, fontweight="bold")
 
         # Set color scale based on max absolute value / 최대값 기준으로 색상 스케일 설정
         max_val = max(abs(pivot.values[~np.isnan(pivot.values)].max()), 5)
@@ -332,11 +330,11 @@ class BacktestVisualizer:
             fmt=".1f",
             annot_kws={"size": 9},
             linewidths=0.5,
-            cbar_kws={"label": "수익률 (%)"},
+            cbar_kws={"label": "Return (%)"},
         )
 
-        ax.set_xlabel("월", fontsize=11)
-        ax.set_ylabel("연도", fontsize=11)
+        ax.set_xlabel("Month", fontsize=11)
+        ax.set_ylabel("Year", fontsize=11)
 
         plt.tight_layout()
 
@@ -380,11 +378,11 @@ class BacktestVisualizer:
         ax2 = fig.add_subplot(gs[1], sharex=ax1)
         ax3 = fig.add_subplot(gs[2], sharex=ax1)
 
-        fig.suptitle(f"{ticker} 종목 차트", fontsize=14, fontweight="bold")
+        fig.suptitle(f"{ticker} Price Chart", fontsize=14, fontweight="bold")
 
         # Candlestick (simplified: line chart) / 캔들차트 (간단 버전: 라인)
         ax1.plot(stock_df.index, stock_df["Close"],
-                 color=COLORS["strategy"], linewidth=1.5, label="종가")
+                 color=COLORS["strategy"], linewidth=1.5, label="Close")
 
         # Moving averages / 이동평균선
         for ma, color, lw in [("MA5", "#FFC107", 1), ("MA20", "#FF5722", 1.5),
@@ -405,16 +403,16 @@ class BacktestVisualizer:
 
             ax1.scatter(buy_trades["date"], buy_trades["price"],
                         marker="^", color=COLORS["buy"], s=120, zorder=5,
-                        label="매수", edgecolors="white", linewidth=1)
+                        label="Buy", edgecolors="white", linewidth=1)
             ax1.scatter(sell_profit["date"], sell_profit["price"],
                         marker="v", color=COLORS["sell_profit"], s=120, zorder=5,
-                        label="수익 매도", edgecolors="white", linewidth=1)
+                        label="Profitable Sell", edgecolors="white", linewidth=1)
             ax1.scatter(sell_loss["date"], sell_loss["price"],
                         marker="v", color=COLORS["sell_loss"], s=120, zorder=5,
-                        label="손실 매도", edgecolors="white", linewidth=1)
+                        label="Loss Sell", edgecolors="white", linewidth=1)
 
         ax1.legend(fontsize=9, ncol=4)
-        ax1.set_ylabel("가격 (원)", fontsize=10)
+        ax1.set_ylabel("Price (KRW)", fontsize=10)
         ax1.grid(True, alpha=0.3)
         ax1.yaxis.set_major_formatter(plt.FuncFormatter(lambda x, _: f"{x:,.0f}"))
 
@@ -423,8 +421,8 @@ class BacktestVisualizer:
                 color=COLORS["strategy"], alpha=0.5, width=1)
         if "volume_ma20" in stock_df.columns:
             ax2.plot(stock_df.index, stock_df["volume_ma20"],
-                     color=COLORS["kospi"], linewidth=1.5, label="거래량 MA20")
-        ax2.set_ylabel("거래량", fontsize=9)
+                     color=COLORS["kospi"], linewidth=1.5, label="Volume MA20")
+        ax2.set_ylabel("Volume", fontsize=9)
         ax2.grid(True, alpha=0.3)
         ax2.yaxis.set_major_formatter(plt.FuncFormatter(lambda x, _: f"{x/1e6:.1f}M"))
 
@@ -444,7 +442,7 @@ class BacktestVisualizer:
 
         plt.setp(ax1.xaxis.get_majorticklabels(), visible=False)
         plt.setp(ax2.xaxis.get_majorticklabels(), visible=False)
-        ax3.set_xlabel("날짜", fontsize=10)
+        ax3.set_xlabel("Date", fontsize=10)
 
         if save:
             path = os.path.join(self.save_dir, f"stock_{ticker}.png")
@@ -513,10 +511,10 @@ class ScoreVisualizer:
         os.makedirs(save_dir, exist_ok=True)
 
         fig, axes = plt.subplots(2, 2, figsize=(14, 10))
-        fig.suptitle("종목 스코어 분포", fontsize=14, fontweight="bold")
+        fig.suptitle("Stock Score Distribution", fontsize=14, fontweight="bold")
 
         score_cols = ["trend_score", "stability_score", "momentum_score", "volume_score"]
-        titles = ["추세 점수", "안정성 점수", "모멘텀 점수", "거래량 점수"]
+        titles = ["Trend Score", "Stability Score", "Momentum Score", "Volume Score"]
         colors_list = [COLORS["strategy"], COLORS["buy"], COLORS["kospi"], "#FF9800"]
 
         for ax, col, title, color in zip(axes.flatten(), score_cols, titles, colors_list):
@@ -525,10 +523,10 @@ class ScoreVisualizer:
                         color=color, edgecolor="white", alpha=0.7)
                 ax.axvline(x=score_df[col].mean(), color="black",
                            linewidth=2, linestyle="--",
-                           label=f"평균: {score_df[col].mean():.1f}")
+                           label=f"Mean: {score_df[col].mean():.1f}")
                 ax.set_title(title, fontsize=11)
-                ax.set_xlabel("점수", fontsize=10)
-                ax.set_ylabel("종목 수", fontsize=10)
+                ax.set_xlabel("Score", fontsize=10)
+                ax.set_ylabel("Ticker Count", fontsize=10)
                 ax.legend(fontsize=9)
                 ax.grid(True, alpha=0.3)
 
