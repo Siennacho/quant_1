@@ -1,29 +1,17 @@
 """
-backtest.py - 4단계: 백테스트 엔진
+backtest.py - Step 4: Backtest engine / 4단계: 백테스트 엔진
 
-주요 기능:
-  - 날짜별 시뮬레이션 (Day-by-Day 방식)
-  - 포트폴리오 수익률 계산
-  - 성과 지표 계산: CAGR, Sharpe Ratio, MDD
-  - 매수/매도 내역 기록
+Features / 주요 기능:
+  - Day-by-day simulation / 날짜별 시뮬레이션
+  - Portfolio return tracking / 포트폴리오 수익률 계산
+  - Metrics: CAGR, Sharpe, MDD / 성과 지표: CAGR, Sharpe, MDD
+  - Trade log / 매수/매도 내역 기록
 
-[백테스트 주의사항 및 한계]
-  1. 생존 편향(Survivorship Bias):
-     현재 상장된 종목만 분석하므로 과거에 상장폐지된 종목은 제외됨
-     → 실제보다 성과가 과대평가될 수 있음
-
-  2. 미래 참조(Look-Ahead Bias):
-     T일 종가 기준 신호 → T+1일 시가 체결 (기본 설정)
-     → 신호 계산에 T일 이후 데이터 미사용
-
-  3. 슬리피지 및 수수료:
-     실제 거래에서는 원하는 가격에 못 살 수 있음
-     → 설정에서 slippage, commission 반영
-
-  4. 과최적화(Overfitting):
-     파라미터를 많이 튜닝하면 백테스트 성과는 좋아지지만
-     실전에서는 실패할 가능성이 높음
-     → 파라미터 수를 최소화하고, Out-of-Sample 검증 필수
+[Limitations / 백테스트 주의사항 및 한계]
+  1. Survivorship bias: delisted stocks excluded → optimistic results / 생존 편향: 상장폐지 종목 제외 → 성과 과대평가 가능
+  2. Look-ahead: signal at T close → fill at T+1 open (default) / 미래 참조: T일 종가 신호 → T+1일 시가 체결
+  3. Slippage & fees configured in settings / 슬리피지 및 수수료는 설정에서 반영
+  4. Overfitting risk — minimize params, use OOS validation / 과최적화 위험 — 파라미터 최소화, OOS 검증 필수
 """
 
 import numpy as np
@@ -51,43 +39,45 @@ logger = logging.getLogger(__name__)
 
 
 # ──────────────────────────────────────────────────────────────
-# 데이터 클래스: 포지션 및 거래 기록
+# Data classes: position and trade records / 데이터 클래스: 포지션 및 거래 기록
 # ──────────────────────────────────────────────────────────────
 
 @dataclass
 class Position:
-    """개별 포지션 (보유 종목) 정보"""
+    """Individual position (held stock) info. / 개별 포지션 (보유 종목) 정보."""
+
     ticker: str
-    entry_price: float       # 매수 가격
-    entry_date: pd.Timestamp # 매수 날짜
-    shares: int              # 보유 수량
-    cost: float              # 총 매수 금액 (수수료 포함)
+    entry_price: float       # Entry price / 매수 가격
+    entry_date: pd.Timestamp # Entry date / 매수 날짜
+    shares: int              # Number of shares / 보유 수량
+    cost: float              # Total cost including fees / 총 매수 금액 (수수료 포함)
 
 
 @dataclass
 class PortfolioSnapshot:
-    """날짜별 포트폴리오 스냅샷"""
+    """Daily portfolio snapshot. / 날짜별 포트폴리오 스냅샷."""
+
     date: pd.Timestamp
-    cash: float              # 현금 잔고
-    positions_value: float   # 보유 종목 평가액
-    total_value: float       # 총 자산 (현금 + 평가액)
-    num_positions: int       # 보유 종목 수
+    cash: float              # Cash balance / 현금 잔고
+    positions_value: float   # Positions market value / 보유 종목 평가액
+    total_value: float       # Total assets (cash + positions) / 총 자산 (현금 + 평가액)
+    num_positions: int       # Number of open positions / 보유 종목 수
 
 
 class BacktestEngine:
     """
-    이벤트 기반 백테스트 엔진
+    Event-driven backtest engine. / 이벤트 기반 백테스트 엔진.
 
-    작동 원리:
-      1. 날짜를 하나씩 순서대로 처리 (Day-by-Day)
-      2. 각 날짜에서:
-         a. 기존 보유 종목 → 매도 신호 확인 → 매도
-         b. 스코어링으로 상위 종목 선별
-         c. 매수 신호 확인 → 매수
-         d. 포트폴리오 가치 기록
-      3. 최종 성과 지표 계산
+    How it works / 작동 원리:
+      1. Process dates sequentially (day-by-day) / 날짜를 하나씩 순서대로 처리 (Day-by-Day)
+      2. Each day / 각 날짜에서:
+         a. Existing positions → check sell signals → sell / 기존 보유 종목 → 매도 신호 확인 → 매도
+         b. Score and select top stocks / 스코어링으로 상위 종목 선별
+         c. Check buy signals → buy / 매수 신호 확인 → 매수
+         d. Record portfolio value / 포트폴리오 가치 기록
+      3. Compute final performance metrics / 최종 성과 지표 계산
 
-    사용 예시:
+    Example / 사용 예시:
         engine = BacktestEngine(universe_data, market_data)
         result = engine.run()
         print(result.summary())
@@ -128,46 +118,46 @@ class BacktestEngine:
             name_map=self.name_map,
         )
 
-        # 포트폴리오 상태
+        # Portfolio state / 포트폴리오 상태
         self.cash = self.cfg.portfolio.initial_capital
         self.positions: Dict[str, Position] = {}
         self.pending_orders: List[PendingOrder] = []
 
-        # 기록
+        # Records / 기록
         self.trades: List[Trade] = []
         self.portfolio_history: List[PortfolioSnapshot] = []
 
-        # 유동성 캐시 (일평균 거래대금)
+        # Liquidity cache (avg daily turnover) / 유동성 캐시 (일평균 거래대금)
         self.turnover_cache: Dict[str, float] = {
             t: compute_avg_daily_turnover(df) for t, df in universe_data.items()
         }
 
-        # 특징 추가된 데이터 준비
+        # Prepare featured data / 특징 추가된 데이터 준비
         logger.info("특징 생성 중...")
         self.featured_data = self.fe.process_universe(universe_data)
         logger.info(f"특징 생성 완료: {len(self.featured_data)}개 종목")
 
-        # 공통 거래일 (lookahead 방지용 익일 체결)
+        # Common trading dates (next-day fill to avoid lookahead) / 공통 거래일 (lookahead 방지용 익일 체결)
         all_dates: set = set()
         for df in self.featured_data.values():
             all_dates.update(df.index.tolist())
         self.all_dates: List[pd.Timestamp] = sorted(all_dates)
 
     # ──────────────────────────────────────────────────────────
-    # 핵심: 백테스트 실행
+    # Core: run backtest / 핵심: 백테스트 실행
     # ──────────────────────────────────────────────────────────
 
     def run(self) -> "BacktestResult":
         """
-        백테스트를 실행합니다.
+        Run the backtest. / 백테스트를 실행합니다.
 
-        신호는 당일 종가 기준, 체결은 익일 시가(기본)로 처리합니다.
+        Signals at T close; fills at T+1 open (default). / 신호는 당일 종가 기준, 체결은 익일 시가(기본)로 처리합니다.
         """
         all_dates = self.all_dates
         logger.info(f"백테스트 시작: {all_dates[0]} ~ {all_dates[-1]} ({len(all_dates)}일)")
 
         for i, current_date in enumerate(all_dates):
-            # ── Step 0: 전일 신호 → 오늘 체결 ────────────────
+            # Step 0: prior-day signals → fill today / 전일 신호 → 오늘 체결
             self._execute_pending_orders(current_date)
 
             close_prices = self._get_prices_at_date(current_date, "Close")
@@ -176,17 +166,17 @@ class BacktestEngine:
 
             market_at_date = self.market_data[self.market_data.index <= current_date]
 
-            # ── Step 1: 매도 신호 → 익일 체결 대기열 ────────
+            # Step 1: sell signals → queue for next-day fill / 매도 신호 → 익일 체결 대기열
             self._queue_sells(close_prices, current_date)
 
-            # ── Step 2: 시장 급락 → 긴급 매도 대기열 ─────────
+            # Step 2: market crash → emergency sell queue / 시장 급락 → 긴급 매도 대기열
             if self._is_market_crash(market_at_date):
                 logger.warning(f"{current_date.date()} 시장 급락 감지 - 전 포지션 청산 예약")
                 self._queue_emergency_sells(close_prices, current_date)
                 self._record_snapshot(current_date, close_prices)
                 continue
 
-            # ── Step 3: 매수 신호 → 익일 체결 대기열 ────────
+            # Step 3: buy signals → queue for next-day fill / 매수 신호 → 익일 체결 대기열
             pending_buys = [o.ticker for o in self.pending_orders if o.order_type == "BUY"]
             slots = self.cfg.portfolio.max_positions - len(self.positions) - len(pending_buys)
             if slots > 0:
@@ -198,7 +188,7 @@ class BacktestEngine:
                     top_stocks = self.scorer.get_top_stocks(score_df)
                     self._queue_buys(top_stocks, close_prices, market_at_date, current_date, slots)
 
-            # ── Step 4: 스냅샷 ───────────────────────────────
+            # Step 4: snapshot / 스냅샷
             self._record_snapshot(current_date, close_prices)
 
             if i % max(1, len(all_dates) // 10) == 0:
@@ -218,15 +208,15 @@ class BacktestEngine:
         )
 
     # ──────────────────────────────────────────────────────────
-    # 익일 체결 대기열 / 실행
+    # Next-day order queue and execution / 익일 체결 대기열 및 실행
     # ──────────────────────────────────────────────────────────
 
     def _execution_price_field(self) -> str:
-        """체결 가격 컬럼 (Open 또는 Close)."""
+        """Execution price column (Open or Close). / 체결 가격 컬럼 (Open 또는 Close)."""
         return self.cfg.portfolio.execution_price_field
 
     def _execute_pending_orders(self, exec_date: pd.Timestamp):
-        """당일 시가(또는 종가)로 대기 주문 체결. 매도 먼저, 매수 후."""
+        """Fill pending orders at today's open (or close). Sells first, then buys. / 당일 시가(또는 종가)로 대기 주문 체결. 매도 먼저, 매수 후."""
         if not self.pending_orders:
             return
 
@@ -258,13 +248,13 @@ class BacktestEngine:
             )
 
     def _queue_order(self, order: PendingOrder):
-        """익일 체결 주문 추가 (중복 BUY/SELL 방지)."""
+        """Add next-day fill order (dedupe BUY/SELL). / 익일 체결 주문 추가 (중복 BUY/SELL 방지)."""
         if not self.cfg.portfolio.execution_on_next_day:
             return
         nxt = next_trading_date(self.all_dates, order.signal_date)
         if nxt is None:
             return
-        # 동일 종목·유형 중복 대기 주문 제거
+        # Remove duplicate pending orders for same ticker/type / 동일 종목·유형 중복 대기 주문 제거
         self.pending_orders = [
             o for o in self.pending_orders
             if not (o.ticker == order.ticker and o.order_type == order.order_type)
@@ -272,7 +262,7 @@ class BacktestEngine:
         self.pending_orders.append(order)
 
     def _queue_sells(self, close_prices: Dict[str, float], signal_date: pd.Timestamp):
-        """종가 기준 매도 신호 → 익일 체결 예약."""
+        """Queue sell signals at close for next-day fill. / 종가 기준 매도 신호 → 익일 체결 예약."""
         for ticker, position in list(self.positions.items()):
             if ticker not in close_prices:
                 self._queue_order(PendingOrder(ticker, "SELL", signal_date, "데이터 없음"))
@@ -290,7 +280,7 @@ class BacktestEngine:
                 self._queue_order(PendingOrder(ticker, "SELL", signal_date, reason))
 
     def _queue_emergency_sells(self, close_prices: Dict[str, float], signal_date: pd.Timestamp):
-        """시장 급락 시 전 포지션 매도 예약."""
+        """Queue full liquidation on market crash. / 시장 급락 시 전 포지션 매도 예약."""
         for ticker in list(self.positions.keys()):
             if ticker in close_prices:
                 self._queue_order(PendingOrder(
@@ -305,7 +295,7 @@ class BacktestEngine:
         signal_date: pd.Timestamp,
         slots_available: int,
     ):
-        """종가 기준 매수 신호 → 익일 체결 예약."""
+        """Queue buy signals at close for next-day fill. / 종가 기준 매수 신호 → 익일 체결 예약."""
         pending_buys = [o.ticker for o in self.pending_orders if o.order_type == "BUY"]
         held = list(self.positions.keys())
 
@@ -354,7 +344,7 @@ class BacktestEngine:
         signal_date: pd.Timestamp,
         score: float = 0.0,
     ):
-        """매수 체결 (비용·슬리피지 반영)."""
+        """Execute buy (costs and slippage applied). / 매수 체결 (비용·슬리피지 반영)."""
         pcfg = self.cfg.portfolio
         avg_turnover = self.turnover_cache.get(ticker, 0.0)
 
@@ -362,7 +352,7 @@ class BacktestEngine:
         slots = max(1, pcfg.max_positions - len(self.positions))
         invest_amount = min(max_invest, self.cash / slots)
 
-        # 대략적 수량 추정 후 정밀 계산
+        # Rough share estimate then precise calculation / 대략적 수량 추정 후 정밀 계산
         est_shares = int(invest_amount / (raw_price * 1.01))
         if est_shares <= 0:
             return
@@ -400,7 +390,7 @@ class BacktestEngine:
         signal_date: Optional[pd.Timestamp] = None,
         sell_ratio: float = 1.0,
     ):
-        """매도 체결 (비용·세금·슬리피지 반영)."""
+        """Execute sell (costs, tax, slippage applied). / 매도 체결 (비용·세금·슬리피지 반영)."""
         if ticker not in self.positions:
             return
 
@@ -437,11 +427,11 @@ class BacktestEngine:
         ))
 
     # ──────────────────────────────────────────────────────────
-    # 헬퍼 함수들
+    # Helper functions / 헬퍼 함수들
     # ──────────────────────────────────────────────────────────
 
     def _get_prices_at_date(self, date: pd.Timestamp, field: str = "Close") -> Dict[str, float]:
-        """특정 날짜의 가격 딕셔너리 반환."""
+        """Return price dict for a given date. / 특정 날짜의 가격 딕셔너리 반환."""
         result = {}
         for ticker, df in self.featured_data.items():
             if date in df.index and field in df.columns:
@@ -451,11 +441,11 @@ class BacktestEngine:
         return result
 
     def _get_data_at_date(self, date: pd.Timestamp) -> Dict[str, float]:
-        """하위 호환: 종가 딕셔너리."""
+        """Backward compat: close price dict. / 하위 호환: 종가 딕셔너리."""
         return self._get_prices_at_date(date, "Close")
 
     def _calc_total_value(self, date_data: Dict[str, float]) -> float:
-        """현재 총 자산 계산"""
+        """Compute current total portfolio value. / 현재 총 자산 계산."""
         positions_value = sum(
             pos.shares * date_data.get(ticker, pos.entry_price)
             for ticker, pos in self.positions.items()
@@ -463,7 +453,7 @@ class BacktestEngine:
         return self.cash + positions_value
 
     def _record_snapshot(self, date: pd.Timestamp, date_data: Dict[str, float]):
-        """포트폴리오 스냅샷 기록"""
+        """Record portfolio snapshot. / 포트폴리오 스냅샷 기록."""
         positions_value = sum(
             pos.shares * date_data.get(ticker, pos.entry_price)
             for ticker, pos in self.positions.items()
@@ -479,30 +469,30 @@ class BacktestEngine:
         ))
 
     def _is_market_crash(self, market_data: pd.DataFrame) -> bool:
-        """시장 급락 여부 확인"""
+        """Check whether market is in crash mode. / 시장 급락 여부 확인."""
         if len(market_data) < 5:
             return False
 
         threshold = self.cfg.portfolio.market_crash_threshold
-        # 최근 5일 수익률
+        # Recent 5-day return / 최근 5일 수익률
         recent_return = market_data["Close"].pct_change(5).iloc[-1]
 
         return recent_return < threshold
 
 
 # ──────────────────────────────────────────────────────────────
-# 백테스트 결과 클래스
+# Backtest result class / 백테스트 결과 클래스
 # ──────────────────────────────────────────────────────────────
 
 class BacktestResult:
     """
-    백테스트 결과 분석 클래스
+    Backtest result analysis. / 백테스트 결과 분석 클래스.
 
-    주요 성과 지표:
-      - CAGR (연평균 복리 수익률)
-      - Sharpe Ratio (위험 대비 수익률)
-      - MDD (최대낙폭)
-      - Win Rate (승률)
+    Key metrics / 주요 성과 지표:
+      - CAGR (compound annual growth rate) / 연평균 복리 수익률
+      - Sharpe Ratio (return per unit risk) / 위험 대비 수익률
+      - MDD (maximum drawdown) / 최대낙폭
+      - Win Rate / 승률
     """
 
     def __init__(
@@ -517,7 +507,7 @@ class BacktestResult:
         self.initial_capital = initial_capital
         self.market_data = market_data
 
-        # DataFrame 변환
+        # Convert to DataFrame / DataFrame으로 변환
         self.portfolio_df = pd.DataFrame([
             {
                 "date": s.date,
@@ -531,31 +521,31 @@ class BacktestResult:
 
         self.trades_df = trades_to_dataframe(trades)
 
-    # ── 성과 지표 계산 ────────────────────────────────────────
+    # ── Performance metrics / 성과 지표 계산 ──────────────────
 
     @property
     def final_value(self) -> float:
-        """최종 자산 가치"""
+        """Final portfolio value. / 최종 자산 가치."""
         if self.portfolio_df.empty:
             return self.initial_capital
         return self.portfolio_df["total_value"].iloc[-1]
 
     @property
     def total_return(self) -> float:
-        """총 수익률"""
+        """Total return. / 총 수익률."""
         return (self.final_value - self.initial_capital) / self.initial_capital
 
     @property
     def cagr(self) -> float:
         """
-        CAGR (Compound Annual Growth Rate, 연평균 복리 수익률)
+        CAGR (Compound Annual Growth Rate). / 연평균 복리 수익률 (CAGR).
 
-        [계산 방법]
-          CAGR = (최종자산 / 초기자산) ^ (1 / 투자기간(년)) - 1
+        [Formula / 계산 방법]
+          CAGR = (final / initial) ^ (1 / years) - 1 / CAGR = (최종자산 / 초기자산) ^ (1 / 투자기간(년)) - 1
 
-        [해석]
-          CAGR 10% = 매년 복리로 10%씩 성장한 것과 동일
-          코스피 장기 평균 수익률 약 7~8% 수준 참고
+        [Interpretation / 해석]
+          CAGR 10% ≈ growing 10% per year compounded. / CAGR 10% = 매년 복리로 10%씩 성장한 것과 동일
+          KOSPI long-term average ~7–8% for reference. / 코스피 장기 평균 수익률 약 7~8% 수준 참고
         """
         if self.portfolio_df.empty:
             return 0.0
@@ -572,29 +562,29 @@ class BacktestResult:
     @property
     def sharpe_ratio(self, risk_free_rate: float = 0.035) -> float:
         """
-        샤프 비율 (Sharpe Ratio)
+        Sharpe Ratio. / 샤프 비율 (Sharpe Ratio).
 
-        [계산 방법]
-          샤프 비율 = (포트폴리오 수익률 - 무위험 수익률) / 포트폴리오 표준편차
+        [Formula / 계산 방법]
+          Sharpe = (portfolio return - risk-free rate) / portfolio std dev / 샤프 비율 = (포트폴리오 수익률 - 무위험 수익률) / 포트폴리오 표준편차
 
-        [해석]
-          > 1.0: 우수 (위험 대비 수익이 좋음)
-          > 1.5: 매우 우수
-          < 0.5: 미흡
+        [Interpretation / 해석]
+          > 1.0: good / 우수 (위험 대비 수익이 좋음)
+          > 1.5: very good / 매우 우수
+          < 0.5: weak / 미흡
 
-        [무위험 수익률]
-          국채 금리 기준 (현재 약 3.5% 설정)
+        [Risk-free rate / 무위험 수익률]
+          Treasury yield benchmark (~3.5% default). / 국채 금리 기준 (현재 약 3.5% 설정)
         """
         if self.portfolio_df.empty or len(self.portfolio_df) < 20:
             return 0.0
 
-        # 일 수익률
+        # Daily returns / 일 수익률
         daily_returns = self.portfolio_df["total_value"].pct_change().dropna()
 
         if daily_returns.std() == 0:
             return 0.0
 
-        # 연 환산 (영업일 252일 기준)
+        # Annualize (252 trading days) / 연 환산 (영업일 252일 기준)
         annual_return = daily_returns.mean() * 252
         annual_vol = daily_returns.std() * np.sqrt(252)
 
@@ -603,15 +593,14 @@ class BacktestResult:
     @property
     def max_drawdown(self) -> float:
         """
-        MDD (Maximum Drawdown, 최대낙폭)
+        MDD (Maximum Drawdown). / 최대낙폭 (MDD).
 
-        [계산 방법]
-          고점 대비 최대 하락폭
-          MDD = (저점 - 고점) / 고점
+        [Formula / 계산 방법]
+          Max decline from peak: MDD = (trough - peak) / peak / 고점 대비 최대 하락폭: MDD = (저점 - 고점) / 고점
 
-        [해석]
-          MDD -20% = 투자 중 최악의 시점에 자산이 20% 줄었다는 의미
-          MDD가 작을수록 안정적인 전략
+        [Interpretation / 해석]
+          MDD -20% = worst peak-to-trough loss was 20%. / MDD -20% = 투자 중 최악의 시점에 자산이 20% 줄었다는 의미
+          Lower MDD = more stable strategy. / MDD가 작을수록 안정적인 전략
         """
         if self.portfolio_df.empty:
             return 0.0
@@ -623,7 +612,7 @@ class BacktestResult:
 
     @property
     def win_rate(self) -> float:
-        """매도 거래 승률 (수익 매도 / 전체 매도)"""
+        """Win rate on sells (profitable sells / all sells). / 매도 거래 승률 (수익 매도 / 전체 매도)."""
         if self.trades_df.empty:
             return 0.0
 
@@ -636,7 +625,7 @@ class BacktestResult:
 
     @property
     def profit_factor(self) -> float:
-        """손익비 (총 수익 / 총 손실)"""
+        """Profit factor (gross profit / gross loss). / 손익비 (총 수익 / 총 손실)."""
         if self.trades_df.empty:
             return 0.0
 
@@ -650,7 +639,7 @@ class BacktestResult:
 
     @property
     def kospi_return(self) -> float:
-        """비교 기준: KOSPI 수익률"""
+        """Benchmark: KOSPI return. / 비교 기준: KOSPI 수익률."""
         if self.market_data.empty or self.portfolio_df.empty:
             return 0.0
 
@@ -668,7 +657,7 @@ class BacktestResult:
         return (mkt["Close"].iloc[-1] - mkt["Close"].iloc[0]) / mkt["Close"].iloc[0]
 
     def summary(self) -> str:
-        """성과 요약 문자열 반환"""
+        """Return performance summary string. / 성과 요약 문자열 반환."""
         total_trades = len(self.trades_df[self.trades_df["trade_type"] == "SELL"]) if not self.trades_df.empty else 0
 
         lines = [
@@ -694,7 +683,7 @@ class BacktestResult:
         return "\n".join(lines)
 
     def print_trade_history(self, n: int = 20):
-        """최근 N건 거래 내역 출력"""
+        """Print last N trades. / 최근 N건 거래 내역 출력."""
         if self.trades_df.empty:
             print("거래 내역 없음")
             return
@@ -714,18 +703,18 @@ class BacktestResult:
 
 
 # ──────────────────────────────────────────────────────────────
-# 성과 지표 계산 유틸리티 함수 (독립 사용 가능)
+# Standalone performance metric utilities / 성과 지표 계산 유틸리티 함수 (독립 사용 가능)
 # ──────────────────────────────────────────────────────────────
 
 def calc_cagr(initial: float, final: float, years: float) -> float:
-    """CAGR 계산"""
+    """Compute CAGR. / CAGR 계산."""
     if years <= 0 or initial <= 0:
         return 0.0
     return (final / initial) ** (1 / years) - 1
 
 
 def calc_sharpe(returns: pd.Series, risk_free: float = 0.035) -> float:
-    """샤프 비율 계산"""
+    """Compute Sharpe ratio. / 샤프 비율 계산."""
     if len(returns) < 2 or returns.std() == 0:
         return 0.0
     annual_ret = returns.mean() * 252
@@ -734,14 +723,14 @@ def calc_sharpe(returns: pd.Series, risk_free: float = 0.035) -> float:
 
 
 def calc_mdd(values: pd.Series) -> float:
-    """최대낙폭(MDD) 계산"""
+    """Compute maximum drawdown (MDD). / 최대낙폭(MDD) 계산."""
     cummax = values.cummax()
     drawdown = (values - cummax) / cummax
     return float(drawdown.min())
 
 
 def extract_metrics(result: "BacktestResult") -> Dict[str, float]:
-    """BacktestResult에서 핵심 지표 dict 추출."""
+    """Extract key metrics dict from BacktestResult. / BacktestResult에서 핵심 지표 dict 추출."""
     sell_n = 0
     if not result.trades_df.empty:
         sell_n = len(result.trades_df[result.trades_df["trade_type"] == "SELL"])
@@ -757,7 +746,7 @@ def extract_metrics(result: "BacktestResult") -> Dict[str, float]:
 
 
 def metrics_row(strategy: str, result: "BacktestResult") -> Dict:
-    """비교표용 한 행 생성."""
+    """Build one row for comparison table. / 비교표용 한 행 생성."""
     m = extract_metrics(result)
     return {
         "strategy": strategy,
@@ -779,10 +768,10 @@ def compare_cost_impact(
     name_map: Optional[Dict[str, str]] = None,
 ) -> pd.DataFrame:
     """
-    거래비용 반영 전/후 성과 비교.
+    Compare performance with and without transaction costs. / 거래비용 반영 전/후 성과 비교.
 
-    Returns:
-        비용 ON vs OFF 지표 비교 DataFrame
+    Returns / 반환값:
+        DataFrame comparing cost ON vs OFF metrics. / 비용 ON vs OFF 지표 비교 DataFrame.
     """
     cfg = cfg or config
     rows = []
@@ -814,7 +803,7 @@ def compare_cost_impact(
 
 
 def print_comparison_table(result_v1: "BacktestResult", result_v2: "BacktestResult"):
-    """v1 vs v2 비교표 출력."""
+    """Print v1 vs v2 comparison table. / v1 vs v2 비교표 출력."""
     rows = [metrics_row("v1", result_v1), metrics_row("v2", result_v2)]
     df = pd.DataFrame(rows)
     print("\n" + "=" * 70)
@@ -839,7 +828,7 @@ def print_comparison_table(result_v1: "BacktestResult", result_v2: "BacktestResu
 
 
 # ──────────────────────────────────────────────────────────────
-# 실행 테스트
+# Run smoke test / 실행 테스트
 # ──────────────────────────────────────────────────────────────
 if __name__ == "__main__":
     import numpy as np
@@ -848,7 +837,7 @@ if __name__ == "__main__":
     np.random.seed(42)
     fe = FeatureEngineer()
 
-    # 가상 유니버스 데이터 생성
+    # Generate synthetic universe data / 가상 유니버스 데이터 생성
     universe = {}
     for i, ticker in enumerate(["A001", "A002", "A003", "A004", "A005"]):
         n = 500
@@ -865,7 +854,7 @@ if __name__ == "__main__":
         }, index=dates)
         universe[ticker] = df
 
-    # 가상 KOSPI 데이터
+    # Synthetic KOSPI data / 가상 KOSPI 데이터
     n = 500
     dates = pd.date_range("2022-01-01", periods=n, freq="B")
     kospi_price = 2500 * np.cumprod(1.0003 + np.random.randn(n) * 0.008)

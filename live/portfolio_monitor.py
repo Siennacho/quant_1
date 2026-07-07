@@ -1,5 +1,5 @@
 """
-portfolio_monitor.py - 실시간 포트폴리오 모니터링 및 경고
+portfolio_monitor.py - Real-time portfolio monitoring and alerts / 실시간 포트폴리오 모니터링 및 경고
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ logger = logging.getLogger(__name__)
 
 
 class PortfolioMonitor:
-    """보유·손익·체제·경고 출력."""
+    """Holdings, P&L, regime, and warnings output / 보유·손익·체제·경고 출력."""
 
     def __init__(
         self,
@@ -26,10 +26,10 @@ class PortfolioMonitor:
         account: Optional[AccountManager] = None,
     ):
         """
-        Args:
-            cfg: 브로커 설정
-            app_cfg: 앱 설정
-            account: 계좌 관리자
+        Args / 인자:
+            cfg: Broker settings / 브로커 설정
+            app_cfg: App settings / 앱 설정
+            account: Account manager / 계좌 관리자
         """
         self.cfg = cfg or broker_config
         self.app_cfg = app_cfg or app_config
@@ -41,20 +41,20 @@ class PortfolioMonitor:
         self._peak_equity: float = 0.0
 
     def set_context(self, regime: str, signals_today: int) -> None:
-        """외부 엔진에서 체제·시그널 수 주입."""
+        """Inject regime and signal count from external engine / 외부 엔진에서 체제·시그널 수 주입."""
         self.current_regime = regime
         self.signals_today = signals_today
 
     def refresh_sector_map(self, tickers: List[str]) -> None:
-        """섹터 맵 갱신."""
+        """Refresh sector map / 섹터 맵 갱신."""
         self._sector_map = self.collector.get_sector_map(tickers)
 
     def snapshot(self) -> Dict[str, Any]:
         """
-        현재 포트폴리오 스냅샷.
+        Current portfolio snapshot / 현재 포트폴리오 스냅샷.
 
-        Returns:
-            모니터링 dict
+        Returns / 반환값:
+            Monitoring dict / 모니터링 dict
         """
         balance = self.account.refresh()
         positions = balance.get("positions", [])
@@ -79,7 +79,7 @@ class PortfolioMonitor:
             "total_equity": total,
             "cash_ratio": cash_ratio,
             "unrealized_pnl": unrealized,
-            "realized_pnl": 0.0,  # 당일 실현은 fills 로그에서 집계
+            "realized_pnl": 0.0,  # Daily realized P&L aggregated from fills log / 당일 실현은 fills 로그에서 집계
             "regime": self.current_regime,
             "signals_today": self.signals_today,
             "intraday_return": intraday_ret,
@@ -91,7 +91,7 @@ class PortfolioMonitor:
         return snap
 
     def _print_snapshot(self, snap: Dict[str, Any]) -> None:
-        """콘솔 출력."""
+        """Console output / 콘솔 출력."""
         print("\n" + "=" * 60)
         print("  [PAPER TRADING] 포트폴리오 모니터 (교육/연구용)")
         print("=" * 60)
@@ -113,7 +113,7 @@ class PortfolioMonitor:
     def _check_warnings(
         self, snap: Dict[str, Any], positions: List[Dict[str, Any]]
     ) -> None:
-        """drawdown / exposure / sector concentration 경고."""
+        """Warn on drawdown, exposure, and sector concentration / 드로다운, 익스포저, 섹터 집중도 경고."""
         if snap["drawdown_from_peak"] <= -0.05:
             logger.warning(
                 "[DRAWDOWN WARNING] peak 대비 %.2f%%",

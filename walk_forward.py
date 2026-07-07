@@ -1,34 +1,20 @@
 """
-walk_forward.py - Walk-Forward 검증 시스템 + 백테스트 신뢰성 감사
+walk_forward.py - Walk-Forward validation + bias audit / Walk-Forward 검증 + 편향 감사
 
-[과최적화(Overfitting)란?]
-  백테스트에서 파라미터를 조금씩 바꿔가며 가장 좋은 결과가 나오는 값을 선택하면
-  → 그 파라미터는 "과거 데이터에만 맞게 조정된" 것
-  → 실제 미래(Out-of-Sample)에서는 성과가 크게 떨어짐
+[Overfitting / 과최적화]
+  Tuning params on past data → great backtest, poor live performance /
+  과거 데이터에 맞춘 파라미터 → 미래(OOS)에서 성과 급락. "Curve fitting".
 
-  이것을 "Curve Fitting" 또는 "Overfitting"이라 함
-  퀀트 전략 실패의 가장 큰 원인 중 하나
+[Walk-Forward / Walk-Forward Validation]
+  Split data into windows: optimize on IS, test on OOS /
+  IS로 최적화, OOS로 검증. OOS ≈ IS → trustworthy strategy.
 
-[Walk-Forward Validation이란?]
-  ─────────────────────────────────────────────────
-  전체 데이터를 여러 기간으로 나누어,
-  앞 기간으로 파라미터를 최적화하고 (IS: In-Sample)
-  뒤 기간에서 실제 성과를 측정 (OOS: Out-of-Sample)
-
-  예시 (3년 데이터, 1년 IS + 6개월 OOS):
-    윈도우 1: IS=2022-01~2022-12, OOS=2023-01~2023-06
-    윈도우 2: IS=2022-07~2023-06, OOS=2023-07~2023-12
-    윈도우 3: IS=2023-01~2023-12, OOS=2024-01~2024-06
-
-  평가: OOS 성과가 IS 성과와 유사하면 → 신뢰성 높음
-        OOS 성과가 IS 성과보다 훨씬 나쁘면 → 과최적화 의심
-
-[백테스트 신뢰성 체크리스트]
-  1. Look-Ahead Bias: 당일 데이터로 당일 거래하는가?
-  2. Survivorship Bias: 현재 상장 종목만 사용했는가?
-  3. Transaction Costs: 수수료/세금이 현실적인가?
-  4. Slippage: 체결 지연/불리한 가격이 반영되었는가?
-  5. Position Sizing: 원하는 가격에 원하는 만큼 살 수 있는가? (유동성)
+[Bias checklist / 신뢰성 체크리스트]
+  1. Look-ahead bias / 미래 참조
+  2. Survivorship bias / 생존 편향
+  3. Transaction costs / 거래비용
+  4. Slippage / 슬리피지
+  5. Liquidity / 유동성
 """
 
 import numpy as np
@@ -47,13 +33,15 @@ logger = logging.getLogger(__name__)
 
 
 # ──────────────────────────────────────────────────────────────
-# 1. 백테스트 신뢰성 감사 체크리스트
+# 1. Backtest reliability audit checklist / 백테스트 신뢰성 감사 체크리스트
 # ──────────────────────────────────────────────────────────────
 
 class BiasAuditor:
     """
+    Audit common backtest biases /
     백테스트의 주요 편향(Bias)을 점검하는 감사 클래스
 
+    Returns pass/warn per check item /
     각 항목에 대해 경고 또는 통과 여부를 반환합니다.
     """
 
@@ -62,38 +50,36 @@ class BiasAuditor:
 
     def check_lookahead_bias(self) -> dict:
         """
+        Check for look-ahead bias /
         Look-Ahead Bias 점검
 
-        [문제 상황]
-          날짜 T의 데이터를 계산할 때 T+1 이후 데이터가 사용되면 안 됨
-          예: 종가 기준 신호를 당일 종가로 거래 → 실제로는 다음날 시가에 거래해야 함
+        [Problem / 문제 상황]
+          Day T must not use data after T; close signal should fill next open /
+          날짜 T 계산 시 T+1 이후 데이터 사용 금지; 종가 신호는 익일 시가 체결.
 
-        [이 코드의 한계]
-          현재 구현은 당일 종가로 즉시 거래 (약간의 look-ahead bias)
-          개선: 신호 발생 익일 시가로 체결하도록 변경 필요
-        """
-        [이 코드의 구현]
-          T일 종가 기준 신호 → T+1일 시가 체결 (execution_on_next_day=True)
-          신호 계산 시 T일 이후 데이터 미사용
+        [This implementation / 이 코드의 구현]
+          T close signal → T+1 open fill (execution_on_next_day=True) /
+          T일 종가 신호 → T+1일 시가 체결; 신호 계산 시 T 이후 데이터 미사용.
         """
         return {
             "check": "Look-Ahead Bias",
             "pass": True,
             "issues": [],
-            "권고": "T일 신호 → T+1 Open 체결 적용됨. 실전 슬리피지는 더 클 수 있음.",
+            "권고": "T-day signal → T+1 open fill applied. Live slippage may be higher. / T일 신호 → T+1 Open 체결 적용됨. 실전 슬리피지는 더 클 수 있음.",
         }
 
     def check_survivorship_bias(self) -> dict:
         """
+        Check for survivorship bias /
         Survivorship Bias 점검
 
-        [문제]
-          현재 상장된 종목으로만 백테스트
-          → 과거에 상장폐지된 종목들은 포함 안 됨
-          → 실제보다 수익률이 과대평가될 가능성
+        [Problem / 문제]
+          Backtest uses only currently listed names; delisted names omitted /
+          현재 상장 종목만 사용 → 상장폐지 종목 누락 → 수익률 과대 가능.
 
-        [추정 영향]
-          연구에 따르면 생존 편향으로 연 1~5% 수익률 과대평가 가능
+        [Estimated impact / 추정 영향]
+          Studies suggest 1–5% annual return overstatement from survivorship bias /
+          연구상 생존 편향으로 연 1~5% 수익률 과대평가 가능.
         """
         n_stocks = len(self.universe_data)
         return {
@@ -104,15 +90,16 @@ class BiasAuditor:
                 "상태": "경고",
                 "내용": f"현재 상장 {n_stocks}개 종목만 사용. 상장폐지 종목 미포함.",
             }],
-            "권고": "KRX 과거 상장 종목 데이터 활용 또는 보수적 수익률 할인 (연 -2%) 적용",
+            "권고": "Use KRX historical listings or discount returns ~2% p.a. / KRX 과거 상장 종목 데이터 활용 또는 보수적 수익률 할인 (연 -2%) 적용",
         }
 
     def check_transaction_costs(self, cfg: Config) -> dict:
         """
+        Check realism of transaction costs /
         거래 비용 현실성 점검
         """
         pcfg = cfg.portfolio
-        total_cost = pcfg.commission * 2 + pcfg.tax  # 매수 + 매도 수수료 + 세금
+        total_cost = pcfg.commission * 2 + pcfg.tax  # Buy + sell fees + tax / 매수 + 매도 수수료 + 세금
 
         issues = []
         if pcfg.commission < 0.0001:
@@ -133,32 +120,33 @@ class BiasAuditor:
             "pass": len(issues) == 0,
             "round_trip_cost": total_cost,
             "issues": issues,
-            "권고": "월 10회 거래 시 연 비용: {:.2%}".format(total_cost * 10 * 12),
+            "권고": "Annual cost at 10 trades/month: {:.2%} / 월 10회 거래 시 연 비용: {:.2%}".format(total_cost * 10 * 12, total_cost * 10 * 12),
         }
 
     def check_position_sizing_liquidity(self) -> dict:
         """
+        Check position size vs liquidity /
         포지션 크기 대비 유동성 점검
 
-        작은 시가총액 종목에 너무 큰 금액을 투자하면
-        실제로는 원하는 가격에 체결 불가능
+        Large orders in small caps may not fill at target prices /
+        작은 시가총액 종목에 과대 투자 시 원하는 가격에 체결 불가.
         """
         issues = []
         for ticker, df in self.universe_data.items():
             avg_volume_value = (df["Close"] * df["Volume"]).mean()
-            # 일 거래대금의 1% 이상은 시장 충격 발생 가능
-            if avg_volume_value < 5e8:  # 5억 원 미만
+            # >1% of daily turnover may cause market impact / 일 거래대금의 1% 이상은 시장 충격 발생 가능
+            if avg_volume_value < 5e8:  # Below 500M KRW daily / 5억 원 미만
                 issues.append(ticker)
 
         return {
             "check": "Liquidity / Position Sizing",
             "pass": len(issues) == 0,
             "low_liquidity_stocks": len(issues),
-            "권고": "일 거래대금 50억 이상 종목만 포함 권장",
+            "권고": "Prefer names with ≥5B KRW daily turnover / 일 거래대금 50억 이상 종목만 포함 권장",
         }
 
     def run_full_audit(self, cfg: Config) -> None:
-        """전체 감사 실행 및 결과 출력"""
+        """Run full audit and print report / 전체 감사 실행 및 결과 출력"""
         print("\n" + "=" * 60)
         print("  백테스트 신뢰성 감사 보고서")
         print("=" * 60)
@@ -186,45 +174,39 @@ class BiasAuditor:
 
 
 # ──────────────────────────────────────────────────────────────
-# 2. Walk-Forward Validation
+# 2. Walk-Forward Validation / Walk-Forward 검증
 # ──────────────────────────────────────────────────────────────
 
 @dataclass
 class WFWindow:
-    """Walk-Forward 하나의 윈도우 정보"""
+    """Single Walk-Forward window metadata / Walk-Forward 하나의 윈도우 정보"""
     window_id: int
-    is_start: str   # In-Sample 시작
-    is_end: str     # In-Sample 종료
-    oos_start: str  # Out-of-Sample 시작
-    oos_end: str    # Out-of-Sample 종료
+    is_start: str   # In-Sample start / In-Sample 시작
+    is_end: str     # In-Sample end / In-Sample 종료
+    oos_start: str  # Out-of-Sample start / Out-of-Sample 시작
+    oos_end: str    # Out-of-Sample end / Out-of-Sample 종료
 
 
 @dataclass
 class WFResult:
-    """Walk-Forward 윈도우별 결과"""
+    """Per-window Walk-Forward result / Walk-Forward 윈도우별 결과"""
     window: WFWindow
-    is_return: float   # IS 수익률
-    oos_return: float  # OOS 수익률
-    is_sharpe: float
-    oos_sharpe: float
-    is_mdd: float
-    oos_mdd: float
+    is_return: float   # IS return / IS 수익률
+    oos_return: float  # OOS return / OOS 수익률
+    is_sharpe: float   # IS Sharpe ratio / IS 샤프 비율
+    oos_sharpe: float  # OOS Sharpe ratio / OOS 샤프 비율
+    is_mdd: float      # IS max drawdown / IS 최대낙폭
+    oos_mdd: float     # OOS max drawdown / OOS 최대낙폭
 
 
 class WalkForwardValidator:
     """
+    Walk-Forward validation runner /
     Walk-Forward 검증 실행기
 
-    [사용법]
-      validator = WalkForwardValidator(
-          universe_data=...,
-          market_data=...,
-      )
-      results = validator.run(
-          is_months=12,    # 학습 기간 12개월
-          oos_months=6,    # 검증 기간 6개월
-          step_months=3,   # 3개월씩 이동
-      )
+    [Usage / 사용법]
+      validator = WalkForwardValidator(universe_data=..., market_data=...)
+      results = validator.run(is_months=12, oos_months=6, step_months=3)
       validator.print_summary(results)
     """
 
@@ -246,7 +228,7 @@ class WalkForwardValidator:
         oos_months: int,
         step_months: int,
     ) -> List[WFWindow]:
-        """Walk-Forward 윈도우 목록 생성"""
+        """Build Walk-Forward window list / Walk-Forward 윈도우 목록 생성"""
         windows = []
         current = pd.Timestamp(start_date)
         end = pd.Timestamp(end_date)
@@ -280,8 +262,8 @@ class WalkForwardValidator:
         end_date: str,
         use_v2: bool = True,
     ) -> Optional[BacktestResult]:
-        """단일 기간 백테스트 실행"""
-        # 해당 기간 데이터 필터링
+        """Run backtest for one date range / 단일 기간 백테스트 실행"""
+        # Filter data to period / 해당 기간 데이터 필터링
         period_data = {}
         for ticker, df in self.universe_data.items():
             df_period = df[
@@ -325,18 +307,19 @@ class WalkForwardValidator:
         use_v2: bool = True,
     ) -> List[WFResult]:
         """
+        Run Walk-Forward validation /
         Walk-Forward 검증 실행
 
-        Args:
-            is_months  : In-Sample 기간 (월)
-            oos_months : Out-of-Sample 기간 (월)
-            step_months: 윈도우 이동 단위 (월)
-            use_v2     : True=개선 전략, False=기존 전략
+        Args / 인자:
+            is_months  : In-Sample months / In-Sample 기간 (월)
+            oos_months : Out-of-Sample months / Out-of-Sample 기간 (월)
+            step_months: Window step (months) / 윈도우 이동 단위 (월)
+            use_v2     : True=v2 strategy, False=v1 / True=개선 전략, False=기존 전략
 
-        Returns:
-            WFResult 리스트
+        Returns / 반환값:
+            List of WFResult / WFResult 리스트
         """
-        # 전체 데이터 기간 자동 감지
+        # Auto-detect full data range / 전체 데이터 기간 자동 감지
         all_dates = []
         for df in self.universe_data.values():
             all_dates.extend(df.index.tolist())
@@ -377,7 +360,7 @@ class WalkForwardValidator:
         return results
 
     def print_summary(self, results: List[WFResult]) -> None:
-        """Walk-Forward 결과 요약 출력"""
+        """Print Walk-Forward summary / Walk-Forward 결과 요약 출력"""
         if not results:
             print("결과 없음")
             return
@@ -399,7 +382,7 @@ class WalkForwardValidator:
                 f"{r.is_sharpe:>7.2f} {r.oos_sharpe:>8.2f}"
             )
 
-        # 집계 통계
+        # Aggregate stats / 집계 통계
         is_rets = [r.is_return for r in results]
         oos_rets = [r.oos_return for r in results]
 
@@ -409,7 +392,7 @@ class WalkForwardValidator:
         print(f"  {'표준편차':>4} {'':>20} {'':>20} "
               f"{np.std(is_rets):>+8.2%} {np.std(oos_rets):>+8.2%}")
 
-        # 과최적화 판단
+        # Overfitting diagnosis / 과최적화 판단
         efficiency = np.mean(oos_rets) / max(np.mean(is_rets), 0.001)
         positive_oos = sum(1 for r in oos_rets if r > 0) / len(oos_rets)
 
@@ -428,7 +411,7 @@ class WalkForwardValidator:
         print("=" * 80)
 
     def calc_oos_consistency(self, results: List[WFResult]) -> float:
-        """OOS 결과의 일관성 점수 (0~1)"""
+        """OOS consistency score 0–1 / OOS 결과의 일관성 점수 (0~1)"""
         if not results:
             return 0.0
         positive_count = sum(1 for r in results if r.oos_return > 0)
@@ -436,46 +419,51 @@ class WalkForwardValidator:
 
 
 # ──────────────────────────────────────────────────────────────
-# 3. 과최적화 방지 가이드
+# 3. Overfitting prevention guide / 과최적화 방지 가이드
 # ──────────────────────────────────────────────────────────────
 
 def print_overfitting_guide():
     """
+    Print overfitting prevention guide /
     과최적화를 피하는 방법 가이드 출력
     """
     guide = """
 ╔══════════════════════════════════════════════════════════════╗
-║          과최적화(Overfitting) 방지 실천 가이드              ║
+║     Overfitting Prevention Guide / 과최적화 방지 실천 가이드  ║
 ╠══════════════════════════════════════════════════════════════╣
 ║                                                              ║
-║  [원칙 1] 파라미터 수를 최소화하라                           ║
-║    → 파라미터가 많을수록 과거 데이터에 맞출 기회 많아짐      ║
-║    → 3~5개 핵심 파라미터로 설계 (ATR 배수, MA 기간 등)       ║
+║  [Principle 1 / 원칙 1] Minimize parameter count             ║
+║    More params → more curve-fitting to past data             ║
+║    → Use 3–5 core params (ATR mult, MA period, etc.)           ║
+║    파라미터 수 최소화; ATR 배수, MA 기간 등 핵심만 사용       ║
 ║                                                              ║
-║  [원칙 2] 경제적 직관이 있는 파라미터만 사용하라             ║
-║    → "왜 이 파라미터가 효과적인가?" 설명 가능해야 함         ║
-║    → 설명 불가능한 조건들의 조합 = 데이터 마이닝             ║
+║  [Principle 2 / 원칙 2] Use economically intuitive params    ║
+║    Must explain *why* each param works                         ║
+║    Unexplainable rules = data mining                           ║
+║    경제적 직관 있는 파라미터만; 설명 불가 = 데이터 마이닝     ║
 ║                                                              ║
-║  [원칙 3] Out-of-Sample 데이터를 한 번만 사용하라            ║
-║    → OOS 데이터로 확인했으면 그 결과로 의사결정              ║
-║    → OOS 보고 다시 IS 튜닝 반복 = OOS가 IS가 되어버림        ║
+║  [Principle 3 / 원칙 3] Touch OOS data only once             ║
+║    Decide from OOS; don't re-tune IS after seeing OOS        ║
+║    OOS를 한 번만 사용; OOS 본 뒤 IS 재튜닝 금지               ║
 ║                                                              ║
-║  [원칙 4] Walk-Forward로 여러 기간 검증하라                  ║
-║    → 단일 기간 백테스트 결과 하나는 운이 좋았을 수도         ║
-║    → 여러 기간에서 꾸준히 플러스면 신뢰 가능                 ║
+║  [Principle 4 / 원칙 4] Validate across Walk-Forward windows ║
+║    One lucky backtest period ≠ robust strategy               ║
+║    여러 기간에서 꾸준히 플러스면 신뢰 가능                    ║
 ║                                                              ║
-║  [원칙 5] 파라미터 안정성(Robustness) 테스트하라             ║
-║    → ATR 배수를 2.5 → 2.0, 3.0으로 바꿔도 비슷한 결과?      ║
-║    → 조금 바꾸면 결과가 크게 달라진다 = 불안정한 전략        ║
+║  [Principle 5 / 원칙 5] Test parameter robustness            ║
+║    Similar results when ATR 2.0 vs 2.5 vs 3.0?               ║
+║    Large swing on small change = fragile strategy            ║
+║    ATR 배수 소폭 변경에도 비슷한 결과인지 확인                ║
 ║                                                              ║
-║  [원칙 6] 단순한 전략이 복잡한 전략을 이긴다                 ║
-║    → 많은 연구에서 단순 전략이 복잡한 전략보다 OOS 성과 좋음 ║
-║    → "No Free Lunch" 이론                                    ║
+║  [Principle 6 / 원칙 6] Simple beats complex (No Free Lunch) ║
+║    Simple rules often outperform complex ones OOS              ║
+║    단순 전략이 복잡한 전략보다 OOS 성과 좋은 경우 많음        ║
 ║                                                              ║
-║  [실천 방법]                                                 ║
-║    IS: 2020-01 ~ 2022-12 (3년 최적화)                        ║
-║    OOS: 2023-01 ~ 2024-06 (절대 건드리지 않음)               ║
-║    → OOS에서 결과 확인 전까지 파라미터 고정                  ║
+║  [Practice / 실천 방법]                                      ║
+║    IS: 2020-01 ~ 2022-12 (optimize)                          ║
+║    OOS: 2023-01 ~ 2024-06 (never touch until decision)       ║
+║    → Fix params until OOS review                             ║
+║    OOS 확인 전까지 파라미터 고정                              ║
 ║                                                              ║
 ╚══════════════════════════════════════════════════════════════╝
 """
@@ -483,19 +471,22 @@ def print_overfitting_guide():
 
 
 # ──────────────────────────────────────────────────────────────
-# 4. 파라미터 민감도 테스트
+# 4. Parameter sensitivity test / 파라미터 민감도 테스트
 # ──────────────────────────────────────────────────────────────
 
 class ParameterSensitivityAnalyzer:
     """
+    v2 parameter grid search + heatmaps /
     v2 전략 파라미터 그리드 서치 + 히트맵 생성.
 
-    테스트 파라미터:
-      - ATR trailing multiplier: [1.5, 2.0, 2.5, 3.0, 3.5]
-      - MA exit 기간: [40, 60, 80]
-      - ADX 임계값: [18, 20, 22, 25]
+    Test params / 테스트 파라미터:
+      - ATR trailing multiplier: [1.5, 2.0, 2.5, 3.0, 3.5] /
+        ATR trailing 배수: [1.5, 2.0, 2.5, 3.0, 3.5]
+      - MA exit period / MA exit 기간: [40, 60, 80]
+      - ADX threshold / ADX 임계값: [18, 20, 22, 25]
 
-    ⚠️ 특정 조합 하나만 최적이면 과최적화 가능성 — 안정적인 '구간'을 찾으세요.
+    ⚠️ Single best combo may overfit — seek stable *regions*.
+       특정 조합 하나만 최적이면 과최적화 가능성 — 안정적인 '구간'을 찾으세요.
     """
 
     ATR_VALUES = [1.5, 2.0, 2.5, 3.0, 3.5]
@@ -513,7 +504,7 @@ class ParameterSensitivityAnalyzer:
         self.cfg = cfg or Config()
 
     def run(self) -> pd.DataFrame:
-        """전체 파라미터 조합 백테스트 실행."""
+        """Run backtest for all parameter combos / 전체 파라미터 조합 백테스트 실행."""
         from strategy_v2 import BacktestEngineV2, StrategyV2Config
 
         os.makedirs("results", exist_ok=True)
@@ -563,8 +554,10 @@ class ParameterSensitivityAnalyzer:
 
     def plot_heatmaps(self, df: pd.DataFrame):
         """
+        Build ATR × MA heatmaps (ADX averaged within cells).
         ATR × MA 히트맵 생성 (ADX는 동일 셀 내 평균).
 
+        Uses matplotlib imshow only (no seaborn).
         seaborn 미사용 — matplotlib imshow만 사용.
         """
         import matplotlib.pyplot as plt
@@ -603,19 +596,19 @@ class ParameterSensitivityAnalyzer:
             logger.info(f"히트맵 저장: {path}")
 
     def analyze_stability(self, df: pd.DataFrame):
-        """안정적 파라미터 구간 분석 및 과최적화 경고."""
+        """Analyze stable param regions and overfit warnings / 안정적 파라미터 구간 분석 및 과최적화 경고."""
         if df.empty:
             return
         print("\n" + "=" * 70)
         print("  파라미터 민감도 분석")
         print("=" * 70)
 
-        # Sharpe 상위 10%
+        # Top 10% by Sharpe / Sharpe 상위 10%
         top = df.nlargest(max(1, len(df) // 10), "sharpe")
         print(f"\n  Sharpe 상위 {len(top)}개 조합:")
         print(top[["atr_multiplier", "ma_period", "adx_threshold", "sharpe", "cagr", "mdd"]].to_string(index=False))
 
-        # 인접 파라미터와 성과 차이
+        # Neighbor param performance spread / 인접 파라미터와 성과 차이
         sharpe_std = df.groupby(["atr_multiplier", "ma_period"])["sharpe"].std().mean()
         print(f"\n  ADX 변화 시 Sharpe 표준편차(평균): {sharpe_std:.3f}")
         if sharpe_std > 0.5:
@@ -623,7 +616,7 @@ class ParameterSensitivityAnalyzer:
         else:
             print("  ✅ ADX 변화에 비교적 안정적")
 
-        # 최적 1개 vs 주변 평균
+        # Best single combo vs neighbor average / 최적 1개 vs 주변 평균
         best = df.loc[df["sharpe"].idxmax()]
         neighbors = df[
             (df["atr_multiplier"].between(best["atr_multiplier"] - 0.5, best["atr_multiplier"] + 0.5)) &
@@ -640,7 +633,7 @@ class ParameterSensitivityAnalyzer:
 
 
 # ──────────────────────────────────────────────────────────────
-# 실행 테스트
+# Smoke test / 실행 테스트
 # ──────────────────────────────────────────────────────────────
 
 if __name__ == "__main__":
@@ -649,7 +642,7 @@ if __name__ == "__main__":
     from config import Config
 
     parser = argparse.ArgumentParser()
-    parser.add_argument("--sensitivity", action="store_true", help="파라미터 민감도 테스트")
+    parser.add_argument("--sensitivity", action="store_true", help="Parameter sensitivity test / 파라미터 민감도 테스트")
     args = parser.parse_args()
 
     print_overfitting_guide()
@@ -688,11 +681,11 @@ if __name__ == "__main__":
         analyzer.plot_heatmaps(sens_df)
         analyzer.analyze_stability(sens_df)
     else:
-        # 신뢰성 감사
+        # Reliability audit / 신뢰성 감사
         auditor = BiasAuditor(universe)
         auditor.run_full_audit(cfg)
 
-        # Walk-Forward 검증
+        # Walk-Forward validation / Walk-Forward 검증
         print("\nWalk-Forward 검증 실행 중...")
         validator = WalkForwardValidator(universe, market_data, cfg)
         wf_results = validator.run(is_months=12, oos_months=4, step_months=4)

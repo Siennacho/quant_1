@@ -1,8 +1,8 @@
 """
-execution.py - 체결·거래비용·익일 주문 공통 모듈
+execution.py - Shared fill, cost, and next-day order logic / 체결·거래비용·익일 주문 공통
 
-Look-ahead bias 방지:
-  - T일 종가 기준 신호 → T+1일 시가(기본) 또는 종가에 체결
+Look-ahead bias prevention / Look-ahead bias 방지:
+  - Signal at T close → fill at T+1 open (default) or close / T일 종가 기준 신호 → T+1일 시가(기본) 또는 종가에 체결
 """
 
 from __future__ import annotations
@@ -18,43 +18,43 @@ logger = logging.getLogger(__name__)
 
 @dataclass
 class Trade:
-    """거래 기록 (매수/매도 1건) — 비용 상세 포함."""
+    """Single trade record (buy/sell) with cost breakdown / 거래 기록 (비용 상세 포함)."""
 
     ticker: str
-    trade_type: str  # BUY | SELL
-    date: pd.Timestamp  # 실제 체결일
-    price: float  # execution_price (하위 호환)
+    trade_type: str  # BUY | SELL / 매수 | 매도
+    date: pd.Timestamp  # Actual fill date / 실제 체결일
+    price: float  # execution_price (backward compat) / execution_price (하위 호환)
     shares: int
-    amount: float  # 체결 금액 (execution_price × shares)
-    fee: float  # 수수료만
+    amount: float  # Fill amount (execution_price × shares) / 체결 금액
+    fee: float  # Commission only / 수수료만
     profit: float = 0.0
     profit_rate: float = 0.0
     reason: str = ""
-    # ── 확장 필드 ──
+    # Extended fields / 확장 필드
     raw_price: float = 0.0
     execution_price: float = 0.0
     tax: float = 0.0
     slippage_rate: float = 0.0
-    total_cost: float = 0.0  # fee + tax + 슬리피지 금액
+    total_cost: float = 0.0  # fee + tax + slippage amount / fee + tax + 슬리피지 금액
     is_low_liquidity: bool = False
     signal_date: Optional[pd.Timestamp] = None
 
 
 @dataclass
 class PendingOrder:
-    """익일 체결 대기 주문."""
+    """Pending order for next-day execution / 익일 체결 대기 주문."""
 
     ticker: str
-    order_type: str  # BUY | SELL
+    order_type: str  # BUY | SELL / 매수 | 매도
     signal_date: pd.Timestamp
     reason: str = ""
-    sell_ratio: float = 1.0  # SELL 시 매도 비율 (분할 익절)
-    score: float = 0.0  # BUY 시 참고 점수
+    sell_ratio: float = 1.0  # Sell ratio for partial take-profit / SELL 시 매도 비율 (분할 익절)
+    score: float = 0.0  # Reference score for BUY / BUY 시 참고 점수
 
 
 @dataclass
 class ExecutionResult:
-    """체결 가격·비용 계산 결과."""
+    """Fill price and cost calculation result / 체결 가격·비용 계산 결과."""
 
     raw_price: float
     execution_price: float
@@ -69,10 +69,10 @@ class ExecutionResult:
 
 class TransactionCostCalculator:
     """
-    수수료·세금·슬리피지 계산.
+    Commission, tax, and slippage calculator. / 수수료·세금·슬리피지 계산.
 
-    - 매수: 수수료 0.015%, 슬리피지 0.1% (+ 소형주 0.2%)
-    - 매도: 수수료 0.015%, 증권거래세 0.2%, 슬리피지 0.1% (+ 소형주 0.2%)
+    - Buy: 0.015% commission, 0.1% slippage (+ 0.2% for low-liquidity) / 매수: 수수료 0.015%, 슬리피지 0.1% (+ 소형주 0.2%)
+    - Sell: 0.015% commission, 0.2% securities tax, 0.1% slippage (+ 0.2% for low-liquidity) / 매도: 수수료 0.015%, 증권거래세 0.2%, 슬리피지 0.1% (+ 소형주 0.2%)
     """
 
     def __init__(
@@ -92,13 +92,15 @@ class TransactionCostCalculator:
         self.apply_costs = apply_costs
 
     def is_low_liquidity(self, avg_daily_turnover: float) -> bool:
-        """일평균 거래대금 50억 원 미만이면 소형주(저유동)로 분류."""
+        """
+        Classify as low-liquidity if avg daily turnover < 5B KRW. / 일평균 거래대금 50억 원 미만이면 소형주(저유동)로 분류.
+        """
         if avg_daily_turnover <= 0:
             return False
         return avg_daily_turnover < self.low_liquidity_threshold_won
 
     def slippage_rate(self, is_low_liquidity: bool) -> float:
-        """총 슬리피지율 (기본 + 저유동 추가)."""
+        """Total slippage rate (base + low-liquidity extra) / 총 슬리피지율 (기본 + 저유동 추가)."""
         if not self.apply_costs:
             return 0.0
         extra = self.low_liquidity_slippage if is_low_liquidity else 0.0
@@ -110,7 +112,7 @@ class TransactionCostCalculator:
         shares: int,
         avg_daily_turnover: float = 0.0,
     ) -> ExecutionResult:
-        """매수 체결가·비용 계산."""
+        """Calculate buy fill price and costs / 매수 체결가·비용 계산."""
         low_liq = self.is_low_liquidity(avg_daily_turnover)
         slip = self.slippage_rate(low_liq)
         exec_price = raw_price * (1 + slip) if self.apply_costs else raw_price
@@ -137,7 +139,7 @@ class TransactionCostCalculator:
         shares: int,
         avg_daily_turnover: float = 0.0,
     ) -> ExecutionResult:
-        """매도 체결가·비용 계산."""
+        """Calculate sell fill price and costs / 매도 체결가·비용 계산."""
         low_liq = self.is_low_liquidity(avg_daily_turnover)
         slip = self.slippage_rate(low_liq)
         exec_price = raw_price * (1 - slip) if self.apply_costs else raw_price
@@ -170,7 +172,7 @@ def build_trade_record(
     profit: float = 0.0,
     profit_rate: float = 0.0,
 ) -> Trade:
-    """ExecutionResult → Trade 레코드 변환."""
+    """Convert ExecutionResult → Trade record / ExecutionResult → Trade 레코드 변환."""
     return Trade(
         ticker=ticker,
         trade_type=trade_type,
@@ -193,7 +195,7 @@ def build_trade_record(
 
 
 def trades_to_dataframe(trades: List[Trade]) -> pd.DataFrame:
-    """Trade 리스트를 DataFrame으로 변환."""
+    """Convert Trade list to DataFrame / Trade 리스트를 DataFrame으로 변환."""
     if not trades:
         return pd.DataFrame()
     return pd.DataFrame([
@@ -221,7 +223,7 @@ def trades_to_dataframe(trades: List[Trade]) -> pd.DataFrame:
 
 
 def compute_avg_daily_turnover(df: pd.DataFrame) -> float:
-    """종목 OHLCV DataFrame에서 일평균 거래대금(원) 계산."""
+    """Compute avg daily turnover (KRW) from OHLCV DataFrame / 종목 OHLCV에서 일평균 거래대금(원) 계산."""
     if df is None or df.empty or "Volume" not in df.columns:
         return 0.0
     close = df["Close"] if "Close" in df.columns else df.iloc[:, 3]
@@ -235,7 +237,7 @@ def get_execution_raw_price(
     exec_date: pd.Timestamp,
     price_field: str = "Open",
 ) -> Optional[float]:
-    """체결일 해당 종목의 시가/종가 조회."""
+    """Look up open/close price for fill date / 체결일 해당 종목의 시가/종가 조회."""
     df = featured_data.get(ticker)
     if df is None or exec_date not in df.index:
         return None
@@ -248,7 +250,7 @@ def get_execution_raw_price(
 
 
 def next_trading_date(all_dates: List[pd.Timestamp], current: pd.Timestamp) -> Optional[pd.Timestamp]:
-    """current 다음 영업일 반환."""
+    """Return next business day after current / current 다음 영업일 반환."""
     for d in all_dates:
         if d > current:
             return d

@@ -1,5 +1,5 @@
 """
-logger_utils.py - signals/orders/fills/errors JSON·CSV 로깅
+logger_utils.py - JSON/CSV logging for signals, orders, fills, errors / signals/orders/fills/errors JSON·CSV 로깅
 """
 
 from __future__ import annotations
@@ -14,22 +14,26 @@ from config.broker_config import BrokerLiveConfig, broker_config
 
 
 def _today() -> str:
+    """Return today's date as YYYYMMDD / 오늘 날짜를 YYYYMMDD 형식으로 반환."""
     return datetime.now().strftime("%Y%m%d")
 
 
 def _ensure_dir(path: str) -> None:
+    """Create directory if missing / 디렉터리가 없으면 생성."""
     os.makedirs(path, exist_ok=True)
 
 
 class _BaseLogger:
-    """공통 JSONL + CSV append 로거."""
+    """Shared JSONL + CSV append logger / 공통 JSONL + CSV append 로거."""
 
     def __init__(self, cfg: BrokerLiveConfig, subdir: str, csv_fields: List[str]):
+        """Initialize base logger / 기본 로거 초기화."""
         self.cfg = cfg
         self.subdir = subdir
         self.csv_fields = csv_fields
 
     def _paths(self) -> tuple[str, str]:
+        """Return today's JSONL and CSV paths / 오늘 JSONL·CSV 경로 반환."""
         base = getattr(self.cfg, f"log_dir_{self.subdir}", f"logs/{self.subdir}")
         _ensure_dir(base)
         day = _today()
@@ -39,7 +43,7 @@ class _BaseLogger:
         )
 
     def log(self, record: Dict[str, Any]) -> None:
-        """레코드를 JSONL 및 CSV에 append."""
+        """Append record to JSONL and CSV / 레코드를 JSONL 및 CSV에 append."""
         record = {"timestamp": datetime.now().isoformat(), **record}
         json_path, csv_path = self._paths()
 
@@ -59,9 +63,10 @@ class _BaseLogger:
 
 
 class SignalLogger(_BaseLogger):
-    """시그널 로그."""
+    """Signal log / 시그널 로그."""
 
     def __init__(self, cfg: Optional[BrokerLiveConfig] = None):
+        """Initialize signal logger / 시그널 로거 초기화."""
         super().__init__(
             cfg or broker_config,
             "signals",
@@ -70,9 +75,10 @@ class SignalLogger(_BaseLogger):
 
 
 class OrderLogger(_BaseLogger):
-    """주문 로그."""
+    """Order log / 주문 로그."""
 
     def __init__(self, cfg: Optional[BrokerLiveConfig] = None):
+        """Initialize order logger / 주문 로거 초기화."""
         super().__init__(
             cfg or broker_config,
             "orders",
@@ -90,9 +96,10 @@ class OrderLogger(_BaseLogger):
 
 
 class FillLogger(_BaseLogger):
-    """체결 로그."""
+    """Fill log / 체결 로그."""
 
     def __init__(self, cfg: Optional[BrokerLiveConfig] = None):
+        """Initialize fill logger / 체결 로거 초기화."""
         super().__init__(
             cfg or broker_config,
             "fills",
@@ -111,9 +118,10 @@ class FillLogger(_BaseLogger):
 
 
 class ErrorLogger(_BaseLogger):
-    """오류 로그."""
+    """Error log / 오류 로그."""
 
     def __init__(self, cfg: Optional[BrokerLiveConfig] = None):
+        """Initialize error logger / 오류 로거 초기화."""
         super().__init__(
             cfg or broker_config,
             "errors",
@@ -121,12 +129,12 @@ class ErrorLogger(_BaseLogger):
         )
 
     def log(self, error_type: str, details: Dict[str, Any]) -> None:
-        """오류 유형과 상세 정보 기록."""
+        """Record error type and details / 오류 유형과 상세 정보 기록."""
         super().log({"error_type": error_type, **details})
 
 
 def read_today_records(subdir: str, cfg: Optional[BrokerLiveConfig] = None) -> List[Dict]:
-    """오늘 JSONL 레코드 읽기 (리포트용)."""
+    """Read today's JSONL records (for reports) / 오늘 JSONL 레코드 읽기 (리포트용)."""
     bcfg = cfg or broker_config
     base = getattr(bcfg, f"log_dir_{subdir}", f"logs/{subdir}")
     path = os.path.join(base, f"{_today()}.jsonl")

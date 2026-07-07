@@ -1,85 +1,89 @@
-# 한국 주식 퀀트 트레이딩 시스템
+# Korean Equity Quant Trading System / 한국 주식 퀀트 트레이딩 시스템
 
-**Momentum + Trend Following + Regime-Aware Risk Management**  
+**Momentum + Trend Following + Regime-Aware Risk Management**
+
+A quantitative trading system that screens steadily uptrending stocks on KOSPI/KOSDAQ and automatically adjusts risk by market regime.
+
 KOSPI/KOSDAQ에서 안정적으로 우상향하는 종목을 선별하고, 시장 체제에 맞게 리스크를 자동 조절하는 퀀트 트레이딩 시스템입니다.
 
 ---
 
-## 프로젝트 구조
+## Project Structure / 프로젝트 구조
 
 ```
 quant/
 │
-├── 📋 설정
-│   ├── config.py               # 전략 파라미터 중앙 관리
-│   ├── requirements.txt        # 의존성 패키지
-│   └── .env.example            # API 키 설정 예시
+├── 📋 Config / 설정
+│   ├── config.py               # Central strategy params / 전략 파라미터 중앙 관리
+│   ├── requirements.txt        # Dependencies / 의존성 패키지
+│   └── .env.example            # API key template / API 키 설정 예시
 │
-├── 🔧 핵심 파이프라인 (v1 기본 전략)
-│   ├── data_collector.py       # 1단계: pykrx 기반 OHLCV 데이터 수집
-│   ├── feature_engineering.py  # 2단계: MA, RSI, MACD, ATR, ADX 등 지표 생성
-│   ├── scoring.py              # 3단계: 4점수 종목 스코어링 + 매수/매도 신호
-│   ├── backtest.py             # 4단계: Day-by-Day 백테스트 엔진
-│   └── visualization.py        # 5단계: 누적수익률, 히트맵, 기여도 차트
+├── 🔧 Core pipeline (v1) / 핵심 파이프라인
+│   ├── data_collector.py       # Step 1: OHLCV via pykrx / 데이터 수집
+│   ├── feature_engineering.py  # Step 2: MA, RSI, MACD, ATR, ADX / 지표 생성
+│   ├── scoring.py              # Step 3: 4-score ranking + signals / 스코어링·신호
+│   ├── backtest.py             # Step 4: day-by-day backtest / 백테스트 엔진
+│   └── visualization.py        # Step 5: charts & heatmaps / 시각화
 │
-├── 🚀 개선 전략 모듈 (v2)
-│   ├── execution.py            # 체결·거래비용·익일 주문 공통
-│   ├── regime_detector.py      # 시장 체제 분류 (BULL/BEAR/SIDEWAYS/HIGH_VOL)
-│   ├── risk_manager.py         # ATR Trailing Stop + 변동성 비례 포지션 사이징
-│   ├── strategy_v2.py          # v2 백테스트 엔진 + v1 vs v2 비교
-│   └── walk_forward.py         # Walk-Forward 검증 + 백테스트 편향 감사
+├── 🚀 Strategy v2 / 개선 전략 모듈
+│   ├── execution.py            # Shared fills & costs / 체결·거래비용 공통
+│   ├── regime_detector.py      # Regime: BULL/BEAR/SIDEWAYS/HIGH_VOL / 체제 분류
+│   ├── risk_manager.py         # ATR stop + vol sizing / 리스크 관리
+│   ├── strategy_v2.py          # v2 engine + v1 vs v2 / v2 백테스트·비교
+│   └── walk_forward.py         # Walk-forward + bias audit / 검증·편향 감사
 │
-├── 🔔 자동화
-│   ├── notifier.py             # 텔레그램 매수/매도 알림
-│   └── broker.py               # (레거시) 단일 파일 브로커 — paper는 broker/ 사용
+├── 🔔 Automation / 자동화
+│   ├── notifier.py             # Telegram alerts / 텔레그램 알림
+│   └── broker.py               # Legacy broker — use broker/ for paper / 레거시
 │
-├── 🏦 Paper Trading (모의투자 전용)
+├── 🏦 Paper Trading (mock only) / 모의투자 전용
 │   ├── config/
-│   │   └── broker_config.py    # KIS API·안전장치·주문 정책 설정
+│   │   └── broker_config.py    # KIS API, safety, order policy / 브로커 설정
 │   ├── broker/
-│   │   ├── kis_auth.py         # OAuth 토큰 발급·갱신
-│   │   ├── kis_client.py       # REST API wrapper (retry/timeout)
-│   │   ├── order_manager.py    # 지정가 주문·체결 폴링
-│   │   ├── account_manager.py  # 잔고·포지션·손익
-│   │   └── websocket_client.py # WebSocket 스켈레톤 (향후)
+│   │   ├── kis_auth.py         # OAuth token / 토큰 발급·갱신
+│   │   ├── kis_client.py       # REST wrapper (retry/timeout)
+│   │   ├── order_manager.py    # Limit orders + fill polling / 지정가·체결 폴링
+│   │   ├── account_manager.py  # Balance & P&L / 잔고·손익
+│   │   └── websocket_client.py # WebSocket skeleton (future) / 스켈레톤
 │   └── live/
-│       ├── live_signal_engine.py    # 실시간 시그널 (scoring 재사용)
-│       ├── live_execution_engine.py # 모의 주문 실행·검증
-│       ├── portfolio_monitor.py     # 포트폴리오 모니터링·경고
-│       └── scheduler.py               # 장 전/중/후 스케줄러
+│       ├── live_signal_engine.py    # Live signals (reuses scoring) / 실시간 시그널
+│       ├── live_execution_engine.py # Mock execution / 모의 주문 실행
+│       ├── portfolio_monitor.py     # Monitoring & alerts / 모니터링·경고
+│       └── scheduler.py             # Pre/intra/post market / 장 전·중·후 스케줄러
 │
-├── 🚪 실행
+├── 🚪 Entry / 실행
 │   └── main.py                 # demo / backtest / paper / live
 │
-└── 📁 자동 생성 폴더
-    ├── data/cache/             # 다운로드 데이터 캐시
-    ├── results/                # 백테스트·daily_paper_report.csv
+└── 📁 Generated / 자동 생성 폴더
+    ├── data/cache/             # Download cache / 데이터 캐시
+    ├── results/                # Backtest & daily_paper_report.csv
     └── logs/
-        ├── signals/            # 시그널 JSON/CSV
-        ├── orders/             # 주문 JSON/CSV
-        ├── fills/              # 체결 JSON/CSV
-        └── errors/             # API 오류 JSON/CSV
+        ├── signals/            # Signal JSON/CSV / 시그널
+        ├── orders/             # Order JSON/CSV / 주문
+        ├── fills/              # Fill JSON/CSV / 체결
+        └── errors/             # API errors / 오류
 ```
 
 ---
 
-## 빠른 시작
+## Quick Start / 빠른 시작
 
-### 1. 설치
+### 1. Install / 설치
 
 ```bash
 pip install -r requirements.txt
 ```
 
-### 2. 데모 실행 — 가상 데이터로 즉시 확인
+### 2. Demo — run with synthetic data / 데모 실행 — 가상 데이터로 즉시 확인
 
 ```bash
 python3 main.py --mode demo
 ```
 
+> Runs without `pykrx`. Saves 4 chart types + trade CSV to `results/`.  
 > `pykrx` 없이 실행 가능. 차트 4종 + 거래 내역 CSV가 `results/`에 저장됩니다.
 
-### 3. 실제 데이터로 백테스트
+### 3. Backtest with real data / 실제 데이터로 백테스트
 
 ```bash
 pip install pykrx
@@ -91,7 +95,7 @@ python3 main.py --mode backtest --start 2022-01-01 --end 2024-12-31
 python3 main.py --mode backtest --universe KOSPI
 ```
 
-### 4. v1 vs v2 실데이터 비교 (KOSPI200)
+### 4. v1 vs v2 comparison (KOSPI200, real data) / v1 vs v2 실데이터 비교
 
 ```bash
 pip install pykrx
@@ -102,7 +106,7 @@ python3 strategy_v2.py --mode real --start 2020-01-01 --end 2024-12-31
 
 > 결과: `results/v1_vs_v2_real.csv` | 섹터 skip: `results/sector_skip_log.csv`
 
-### 5. 파라미터 민감도 테스트
+### 5. Parameter sensitivity test / 파라미터 민감도 테스트
 
 ```bash
 python3 walk_forward.py --sensitivity
@@ -110,13 +114,13 @@ python3 walk_forward.py --sensitivity
 
 > 결과: `results/parameter_sensitivity.csv` + 히트맵 3종
 
-### 6. Walk-Forward 검증 + 편향 감사
+### 6. Walk-Forward validation + bias audit / Walk-Forward 검증 + 편향 감사
 
 ```bash
 python3 walk_forward.py
 ```
 
-### 7. 실시간 신호 스캔
+### 7. Live signal scan (no orders) / 실시간 신호 스캔
 
 ```bash
 # 신호만 텔레그램 발송 (주문 없음)
@@ -125,11 +129,11 @@ python3 main.py --mode live --dry-run
 
 ---
 
-## 전략 구조
+## Strategy / 전략 구조
 
-### v1 기본 전략
+### v1 Base Strategy / v1 기본 전략
 
-#### 종목 스코어링 (0~100점)
+#### Stock Scoring (0–100) / 종목 스코어링
 
 | 항목 | 가중치 | 기준 |
 |------|--------|------|
@@ -138,29 +142,29 @@ python3 main.py --mode live --dry-run
 | 모멘텀 점수 | 25% | 60일 수익률, RSI |
 | 거래량 점수 | 20% | 거래량 증가, OBV 추세 |
 
-#### 매수 조건 (모두 충족 시)
+#### Buy Conditions (all required) / 매수 조건 (모두 충족 시)
 
-- 종합 점수 ≥ 60점
-- 현재가 > MA20, MA20 > MA60 (정배열)
-- RSI ≤ 75 (과매수 제외)
-- 거래량 비율 ≥ 1.2배
-- 연 변동성 ≤ 50%
-- KOSPI > MA20 (시장 필터)
+- Composite score ≥ 60 / 종합 점수 ≥ 60점
+- Price > MA20, MA20 > MA60 (alignment) / 현재가 > MA20, MA20 > MA60 (정배열)
+- RSI ≤ 75 (exclude overbought) / RSI ≤ 75 (과매수 제외)
+- Volume ratio ≥ 1.2× / 거래량 비율 ≥ 1.2배
+- Annualized vol ≤ 50% / 연 변동성 ≤ 50%
+- KOSPI > MA20 (market filter) / KOSPI > MA20 (시장 필터)
 
-#### 매도 조건 (하나 충족 시)
+#### Sell Conditions (any one) / 매도 조건 (하나 충족 시)
 
-| 조건 | 기준 |
+| Condition / 조건 | Rule / 기준 |
 |------|------|
-| 목표 수익 | +10% |
-| 손절 | -3% |
-| 추세 붕괴 | 종가 < MA20 |
-| 최대 보유 기간 | 60 영업일 |
+| Take profit / 목표 수익 | +10% |
+| Stop loss / 손절 | -3% |
+| Trend break / 추세 붕괴 | Close < MA20 |
+| Max hold / 최대 보유 기간 | 60 trading days / 60 영업일 |
 
 ---
 
-### v2 개선 전략 — Regime-Aware
+### v2 Regime-Aware Strategy / v2 개선 전략
 
-#### v1의 핵심 실패 원인과 해결책
+#### v1 Failures and v2 Fixes / v1 실패 원인과 v2 해결책
 
 | 실패 원인 | v1 | v2 개선 |
 |-----------|-----|---------|
@@ -170,7 +174,7 @@ python3 main.py --mode live --dry-run
 | RSI < 75 강세주 제외 | 강한 추세주 진입 거부 | RSI 상한 **75 → 78** 완화 |
 | 재진입 Cooldown 없음 | 손절 직후 재매수 → 동일 손실 | **10 영업일 재진입 금지** |
 
-#### 시장 체제별 자동 파라미터
+#### Regime Parameters / 시장 체제별 자동 파라미터
 
 | 체제 | 신규 매수 | 최대 종목 | 손절 | Trailing Stop | 현금 |
 |------|-----------|-----------|------|---------------|------|
@@ -179,54 +183,55 @@ python3 main.py --mode live --dry-run
 | **BEAR** (하락장) | **금지** | 2개 | -3% | ATR × 1.5 | 70% |
 | **HIGH_VOL** (고변동) | 허용 | 3개 | -6% | ATR × 3.5 | 40% |
 
-#### 분할 익절 구조
+#### Partial Take-Profit / 분할 익절 구조
 
 ```
-1차 익절: 목표 수익의 70% (예: +7%) 도달 시 보유 50% 매도
-2차 익절: 목표 수익 100% (예: +10%) 도달 시 나머지 매도
-→ 수익 일부 확보 + 추세 계속 추종 가능
+1st exit: 50% at 70% of target (e.g. +7%) / 1차 익절: 목표의 70% (+7%)에서 50% 매도
+2nd exit: remainder at full target (e.g. +10%) / 2차 익절: 목표 100% (+10%)에서 나머지 매도
+→ Lock partial gains while riding trend / 수익 일부 확보 + 추세 추종
 ```
 
-#### 변동성 비례 포지션 사이징
+#### Volatility-Based Position Sizing / 변동성 비례 포지션 사이징
 
 ```
-position_shares = (자본 × 1%) / (ATR × trailing_multiplier)
+position_shares = (capital × 1%) / (ATR × trailing_multiplier)
 
-예시 (자본 1,000만원):
-  저변동성 종목 (ATR=500원)  → 40주 (200만원 = 20%)
-  중변동성 종목 (ATR=1,500원) → 26주 (130만원 = 13%)
-  고변동성 종목 (ATR=3,000원) → 13주 (65만원 = 6.5%)
+Example (10M KRW capital) / 예시 (자본 1,000만원):
+  Low vol (ATR=500)  → 40 shares (2M = 20%) / 저변동성 → 40주
+  Mid vol (ATR=1,500) → 26 shares (1.3M = 13%) / 중변동성 → 26주
+  High vol (ATR=3,000) → 13 shares (650K = 6.5%) / 고변동성 → 13주
 ```
 
-#### v1 vs v2 비교 결과 — 가상 데이터, 참고용
+#### v1 vs v2 Results (synthetic data, reference only) / v1 vs v2 비교 (가상 데이터)
 
-| 지표 | v1 기존 | v2 개선 |
+| Metric / 지표 | v1 | v2 |
 |------|---------|---------|
-| 승률 | 29.5% | **50.3%** (+20.8%p) |
-| MDD | -4.75% | **-2.55%** (46% 감소) |
-| 손익비 | 1.09 | **1.15** |
-| 거래 횟수 | 278회 | **149회** (과매매 46% 감소) |
+| Win rate / 승률 | 29.5% | **50.3%** (+20.8%p) |
+| MDD | -4.75% | **-2.55%** (46% lower / 46% 감소) |
+| Profit factor / 손익비 | 1.09 | **1.15** |
+| Trades / 거래 횟수 | 278 | **149** (46% fewer / 과매매 46% 감소) |
 
-> ⚠️ 가상 데이터 기반 수치입니다. 실제 백테스트 결과와 다를 수 있습니다.
-> 실제 검증: `python3 strategy_v2.py --mode real`
+> ⚠️ Synthetic data only — real results may differ.  
+> 가상 데이터 기반 수치입니다. 실제 백테스트 결과와 다를 수 있습니다.  
+> Real validation: `python3 strategy_v2.py --mode real` / 실제 검증: 동일 명령
 
 ---
 
-## 거래비용 모델
+## Transaction Cost Model / 거래비용 모델
 
 | 구분 | 수수료 | 슬리피지 | 세금 |
 |------|--------|----------|------|
 | 매수 | 0.015% | 0.1% (+ 저유동 0.2%) | — |
 | 매도 | 0.015% | 0.1% (+ 저유동 0.2%) | 0.2% |
 
-- **저유동 종목**: 일평균 거래대금 50억 원 미만 → 슬리피지 +0.2%
-- **체결 방식**: T일 종가 신호 → **T+1일 시가** 체결 (lookahead bias 방지)
-- **섹터 분산**: 동일 섹터 최대 2종목 (`pykrx` 업종 분류)
-- 거래 CSV 컬럼: `raw_price`, `execution_price`, `fee`, `tax`, `slippage_rate`, `total_cost`, `is_low_liquidity`
+- **Low liquidity / 저유동 종목**: avg daily turnover < 5B KRW → +0.2% slippage / 일평균 거래대금 50억 미만 → 슬리피지 +0.2%
+- **Fill timing / 체결 방식**: signal at T close → **T+1 open** (avoids lookahead) / T일 종가 신호 → **T+1일 시가**
+- **Sector cap / 섹터 분산**: max 2 names per sector (`pykrx` classification) / 동일 섹터 최대 2종목
+- Trade CSV columns / 거래 CSV 컬럼: `raw_price`, `execution_price`, `fee`, `tax`, `slippage_rate`, `total_cost`, `is_low_liquidity`
 
 ---
 
-## 기술적 지표
+## Technical Indicators / 기술적 지표
 
 | 지표 | 설명 | 활용 |
 |------|------|------|
@@ -241,7 +246,7 @@ position_shares = (자본 × 1%) / (ATR × trailing_multiplier)
 
 ---
 
-## 성과 지표 해석
+## Performance Metrics / 성과 지표 해석
 
 | 지표 | 계산 | 기준 |
 |------|------|------|
@@ -253,17 +258,18 @@ position_shares = (자본 × 1%) / (ATR × trailing_multiplier)
 
 ---
 
-## 텔레그램 알림 설정
+## Telegram Alerts / 텔레그램 알림 설정
 
-1. 텔레그램에서 `@BotFather` → `/newbot` → 토큰 발급
-2. 봇과 대화 후 Chat ID 확인: `https://api.telegram.org/bot{TOKEN}/getUpdates`
-3. `.env` 파일 생성:
+1. Telegram: `@BotFather` → `/newbot` → get token / 텔레그램에서 토큰 발급
+2. Get Chat ID after chatting with bot / 봇과 대화 후 Chat ID 확인:  
+   `https://api.telegram.org/bot{TOKEN}/getUpdates`
+3. Create `.env` / `.env` 파일 생성:
 
 ```bash
 cp .env.example .env
 ```
 
-4. `config.py` 활성화:
+4. Enable in `config.py` / `config.py` 활성화:
 
 ```python
 enable_telegram: bool = True
@@ -271,150 +277,224 @@ enable_telegram: bool = True
 
 ---
 
-## 한국투자증권 모의투자 (Paper Trading)
+## Paper Trading (KIS Mock) / 한국투자증권 모의투자
 
-> **⚠️ 중요:** 본 시스템은 **실거래를 지원하지 않습니다.**  
-> 교육·연구 목적으로 **모의투자 API**에 연결해 execution/logging/monitoring을 검증합니다.  
-> **투자 추천·수익 보장이 아닙니다.**
+> **⚠️ Important / 중요:** This system does **not** support live trading.  
+> It connects to the **KIS paper-trading API** for educational/research validation of execution, logging, and monitoring. **Not investment advice.**
+>
+> 본 시스템은 **실거래를 지원하지 않습니다.** 교육·연구 목적으로 **모의투자 API**에 연결해 execution/logging/monitoring을 검증합니다. **투자 추천·수익 보장이 아닙니다.**
 
-### 파이프라인
+### Pipeline / 파이프라인
 
 ```
-Research (pykrx) → Signal (scoring/regime) → Broker Execution (KIS 모의) → Logging → Monitoring
+Research (pykrx) → Signal (scoring/regime) → Broker Execution (KIS paper) → Logging → Monitoring
 ```
 
-### 1. API 키 발급
+### 1. API Key Setup / API 키 발급
 
-1. [KIS 개발자 포털](https://apiportal.koreainvestment.com) 회원가입
-2. **모의투자** 앱 등록 → `App Key` / `App Secret` 발급
-3. [모의투자 HTS](https://www.koreainvestment.com) 또는 앱에서 **모의투자 계좌** 개설
-4. `.env` 파일 작성:
+#### Step 1 — Register on KIS Developer Portal / KIS 개발자 포털 가입
+
+1. Go to [KIS Open API Portal](https://apiportal.koreainvestment.com) and sign up or log in.  
+   [KIS 개발자 포털](https://apiportal.koreainvestment.com)에서 회원가입 또는 로그인합니다.
+
+2. Open **API Application** or **My App** in the top menu.  
+   상단 메뉴 **「API신청」** 또는 **「My App」** 으로 이동합니다.
+
+3. Create a **Paper Trading (모의투자)** app — **not** live trading.  
+   **모의투자** 앱을 신청합니다. (**실전투자 ❌**, **모의투자 ✅**)
+
+4. After approval, copy **App Key** and **App Secret**.  
+   승인 후 **App Key**와 **App Secret**을 복사합니다.
+
+> Paper and live keys are different. Always use the **paper-trading** app credentials.  
+> 모의투자용 키와 실전용 키는 **다릅니다**. 반드시 **모의투자** 앱의 키를 사용하세요.
+
+#### Step 2 — Open a Paper Trading Account / 모의투자 계좌 개설
+
+1. Open a **paper trading account** via the [KIS app](https://www.koreainvestment.com) or mock HTS if you do not have one.  
+   [한국투자증권](https://www.koreainvestment.com) 앱 또는 HTS에서 **모의투자 계좌**를 개설합니다.
+
+2. Note your account number, e.g. `50123456-01`:  
+   계좌번호 예: `50123456-01`
+   - First 8 digits → `KIS_ACCOUNT` / 앞 8자리
+   - Last 2 digits → `KIS_ACCOUNT_PRODUCT_CODE` (usually `01`) / 뒤 2자리 (보통 `01`)
+
+#### Step 3 — Create `.env` / `.env` 파일 작성
 
 ```bash
 cp .env.example .env
 ```
 
+Open `quant/.env` and fill in (no quotes, no extra spaces):  
+`quant/.env`를 열고 아래처럼 입력합니다 (따옴표 없이, 공백 없이):
+
 ```env
-KIS_APP_KEY=발급받은_키
-KIS_APP_SECRET=발급받은_시크릿
-KIS_ACCOUNT=50123456          # 계좌 앞 8자리
+KIS_APP_KEY=paste_your_app_key_here
+KIS_APP_SECRET=paste_your_app_secret_here
+KIS_ACCOUNT=50123456
 KIS_ACCOUNT_PRODUCT_CODE=01
-KIS_IS_PAPER_TRADING=True     # False면 즉시 중단 (필수)
+KIS_IS_PAPER_TRADING=True
 ```
 
-### 2. 실행
+| Variable | Description (EN) | 설명 (KO) |
+|----------|------------------|-----------|
+| `KIS_APP_KEY` | App Key from KIS portal | KIS 포털에서 발급한 App Key |
+| `KIS_APP_SECRET` | App Secret from KIS portal | KIS 포털에서 발급한 App Secret |
+| `KIS_ACCOUNT` | First 8 digits of paper account | 모의계좌번호 앞 8자리 |
+| `KIS_ACCOUNT_PRODUCT_CODE` | Product code (usually `01`) | 계좌상품코드 (보통 `01`) |
+| `KIS_IS_PAPER_TRADING` | Must be `True` — system exits if `False` | 반드시 `True` — `False`면 즉시 종료 |
+
+> Never commit `.env` to git (already in `.gitignore`).  
+> `.env`는 git에 커밋하지 마세요 (`.gitignore`에 포함됨).
+
+#### Step 4 — Verify / 동작 확인
 
 ```bash
-# 1회 스캔 테스트 (장중 권장)
+python3 main.py --mode paper --once
+```
+
+**Success / 성공 시** logs show:  
+로그에 아래가 보이면 정상입니다:
+```
+Paper Trading Scheduler 시작 (모의투자 전용)
+=== once 모드: 1회 사이클 실행 ===
+=== 장 전 준비 ===
+```
+
+**Common errors / 흔한 오류:**
+
+| Message | Fix (EN) | 해결 (KO) |
+|---------|----------|-----------|
+| `KIS_APP_KEY / KIS_APP_SECRET이 설정되지 않았습니다` | Check `.env` values | `.env` 값 확인 |
+| `KIS 인증 실패` | Fix typos; use paper keys, not live | 오타 확인; 모의투자 키 사용 |
+| `KIS_ACCOUNT가 필요합니다` | Enter 8-digit account number | 계좌번호 8자리 입력 |
+
+### 2. Run / 실행
+
+```bash
+# One-shot test (works off-hours & weekends with --once)
+# 1회 스캔 테스트 (--once는 장외·주말에도 동작)
 python3 main.py --mode paper --once
 
+# Scheduler: pre-market → intraday → post-market report
 # 스케줄러 상시 실행 (장 전 universe → 장중 signal/order → 장후 리포트)
 python3 main.py --mode paper
 ```
 
-### 3. Live Mode 동작 방식
+### 3. Daily Schedule / 일일 동작 방식
 
-| 시간 | 동작 |
-|------|------|
-| 장 시작 30분 전 | universe 로드, regime 계산 |
-| 09:00~15:20 | 5분마다 signal scan → **지정가** 주문 → 체결 폴링 → 모니터링 |
-| 장 종료 후 | `results/daily_paper_report.csv` 일일 리포트 생성 |
+| Time (KST) | Action (EN) | 동작 (KO) |
+|------------|-------------|-----------|
+| 30 min before open | Load universe, compute regime | universe 로드, regime 계산 |
+| 09:00–15:20 | Signal scan every 5 min → **limit** orders → fill polling → monitoring | 5분마다 signal scan → **지정가** 주문 → 체결 폴링 → 모니터링 |
+| After close | Append `results/daily_paper_report.csv` | `results/daily_paper_report.csv` 일일 리포트 생성 |
 
-**주문 정책:** 시장가 금지. BUY = best_ask × 1.001, SELL = best_bid × 0.999 (지정가만).
+**Order policy / 주문 정책:** No market orders. BUY = best_ask × 1.001, SELL = best_bid × 0.999 (limit only).  
+시장가 금지. BUY = best_ask × 1.001, SELL = best_bid × 0.999 (지정가만).
 
-### 4. 안전장치 (Safety)
+### 4. Safety Guards / 안전장치
 
-- `KIS_IS_PAPER_TRADING=False` → **즉시 종료**
-- 실전 API URL 감지 → **즉시 종료**
-- 일일 최대 주문 50회, 일일 최대 손실 -3%, 최대 포지션 10개
-- `SafetyGuard.panic_sell_all()` — 긴급 전량 매도 (모의)
+- `KIS_IS_PAPER_TRADING=False` → immediate exit / **즉시 종료**
+- Live API URL detected → immediate exit / 실전 API URL 감지 → **즉시 종료**
+- Max 50 orders/day, max daily loss -3%, max 10 positions / 일일 최대 주문 50회, 일일 최대 손실 -3%, 최대 포지션 10개
+- `SafetyGuard.panic_sell_all()` — emergency liquidate all (paper) / 긴급 전량 매도 (모의)
 
-### 5. 로그 구조
+### 5. Log Structure / 로그 구조
 
-| 폴더 | 내용 |
-|------|------|
-| `logs/signals/` | timestamp, ticker, signal_type, score, regime, price |
-| `logs/orders/` | order_id, quantity, requested_price, submitted_time |
-| `logs/fills/` | fill_price, slippage, latency_ms |
-| `logs/errors/` | timeout, auth failure, rejected order, rate limit |
+| Folder | Contents (EN) | 내용 (KO) |
+|--------|---------------|-----------|
+| `logs/signals/` | timestamp, ticker, signal_type, score, regime, price | 시그널 기록 |
+| `logs/orders/` | order_id, quantity, requested_price, submitted_time | 주문 기록 |
+| `logs/fills/` | fill_price, slippage, latency_ms | 체결 기록 |
+| `logs/errors/` | timeout, auth failure, rejected order, rate limit | API 오류 |
 
-### 6. Execution Risk (실제와의 차이)
+### 6. Execution Risk (Backtest vs Paper) / 체결 리스크 (백테스트 vs Paper)
 
-| 항목 | 백테스트 | Paper Live |
+| Item | Backtest | Paper Live |
 |------|----------|------------|
-| 체결 | 익일 Open 가정 | KIS 모의 API 실체결 (지정가) |
-| 슬리피지 | 고정 % 모델 | 호가 스프레드 + 체결 지연(1~3초) |
-| 미체결 | 없음 | 스프레드 넓을 때 미체결 가능 |
-| 데이터 | 확정 OHLCV | 장중 불완전 데이터 → 전일까지 fallback |
-| 체제 | 지연 20~60일 | 동일 지연 적용 |
+| Fill / 체결 | Next-day open assumed | KIS paper API limit fills |
+| Slippage / 슬리피지 | Fixed % model | Bid-ask spread + 1–3s delay |
+| Unfilled / 미체결 | None | Possible when spread is wide |
+| Data / 데이터 | Final OHLCV | Intraday partial → prior-day fallback |
+| Regime / 체제 | 20–60 day lag | Same lag applied |
 
-### 7. 실시간 시스템 한계
+### 7. Known Limitations / 실시간 시스템 한계
 
-- REST 폴링 기반 (WebSocket 미구현) → 호가 지연
-- pykrx universe는 장중 실시간 갱신 아님
-- regime filter는 하락 초입을 즉시 감지하지 못함
-- 모의투자 체결 환경 ≠ 실전 (유동성·슬리피지 차이)
+- REST polling (WebSocket not implemented) → quote latency  
+  REST 폴링 기반 (WebSocket 미구현) → 호가 지연
+- pykrx universe is not refreshed intraday  
+  pykrx universe는 장중 실시간 갱신 아님
+- Regime filter cannot detect bear-market onset instantly  
+  regime filter는 하락 초입을 즉시 감지하지 못함
+- Paper fills ≠ live market (liquidity, slippage)  
+  모의투자 체결 환경 ≠ 실전 (유동성·슬리피지 차이)
 
-### 8. 레거시 live 모드
+### 8. Legacy `live` Mode / 레거시 live 모드
 
 ```bash
-python3 main.py --mode live --dry-run   # 구 broker.py 기반 신호 스캔
+python3 main.py --mode live --dry-run   # legacy broker.py signal scan only
 ```
 
+Use `--mode paper` for the new paper-trading pipeline.  
 새 paper trading은 `--mode paper`를 사용하세요.
 
 ---
 
-## 백테스트 신뢰성 및 한계
+## Backtest Reliability / 백테스트 신뢰성 및 한계
 
-### walk_forward.py 로 검증
+### Validate with walk_forward.py / walk_forward.py 로 검증
 
 ```bash
 python3 walk_forward.py
 ```
 
+Runs bias audit + Walk-Forward OOS validation automatically.  
 편향 감사(Bias Audit) + Walk-Forward OOS 검증을 자동으로 실행합니다.
 
-### 주요 편향
+### Major Biases / 주요 편향
 
-| 편향 | 내용 | 영향 추정 |
+| Bias / 편향 | Description / 내용 | Impact / 영향 추정 |
 |------|------|-----------|
-| **생존 편향** | 현재 상장 종목만 사용 (상장폐지 제외) | 연 +1~5% 과대평가 |
-| **Look-Ahead Bias** | 당일 종가 신호 → 당일 체결 (현실은 익일 시가) | 약 0.1~0.3% 슬리피지 과소 |
-| **거래비용 과소** | 실제 스프레드·충격 비용 미반영 | 소형주일수록 영향 큼 |
+| **Survivorship / 생존 편향** | Listed stocks only (no delistings) / 상장폐지 제외 | +1~5% p.a. overestimate / 연 +1~5% 과대평가 |
+| **Look-Ahead** | Same-day fill vs next-day open / 당일 vs 익일 시가 | ~0.1~0.3% slippage underestimate |
+| **Cost underestimate / 거래비용 과소** | Spread & impact not fully modeled / 스프레드·충격 미반영 | Worse for small caps / 소형주일수록 큼 |
 
-### 과최적화 방지 수칙
+### Anti-Overfitting Rules / 과최적화 방지 수칙
 
-1. **파라미터 수 최소화** — ATR 배수, MA 기간, ADX 임계값 3개가 핵심
-2. **OOS 데이터 분리** — 최적화 후 OOS는 단 한 번만 확인
-3. **Walk-Forward 검증** — `walk_forward.py`로 여러 기간 OOS 성과 일관성 확인
-4. **파라미터 민감도 테스트** — ATR 배수 2.5 → 2.0/3.0으로 바꿔도 결과 유사해야 신뢰
-5. **단순함 유지** — 조건이 늘어날수록 과거 데이터 맞춤(Curve Fitting) 위험 증가
-
----
-
-## 머신러닝 기반 확장 방향
-
-### 단기 (1~3개월)
-- **WebSocket 실시간 호가** — `broker/websocket_client.py` 구현
-- **async/event-driven** — REST 폴링 → 이벤트 기반 아키텍처
-- XGBoost/LightGBM으로 스코어 가중치를 데이터 기반으로 최적화
-- **HMM regime classifier** — 체제 분류기 고도화
-
-### 중기 (3~6개월)
-- **Portfolio optimizer** — 리스크 패리티·섹터 neutral 최적화
-- LSTM/Transformer 기반 다변량 시계열 예측
-- 재무 데이터(PER, PBR, ROE) + 기술적 지표 멀티팩터 모델
-- 뉴스 감성 분석(NLP) 결합
-
-### 장기 (6개월+)
-- 강화학습(PPO/DQN) 기반 포지션 사이징 에이전트
-- 앙상블: 기술적 + 재무 + 감성 + 체제 분류 통합
-- 리스크 패리티 기반 포트폴리오 최적화
+1. **Minimize parameters / 파라미터 수 최소화** — ATR mult, MA period, ADX threshold / ATR 배수, MA, ADX 3개 핵심
+2. **Hold out OOS once / OOS 데이터 분리** — check OOS only once after tuning / 최적화 후 OOS는 한 번만
+3. **Walk-Forward / Walk-Forward 검증** — consistent OOS across windows / 여러 기간 OOS 일관성
+4. **Sensitivity test / 파라미터 민감도** — stable results when ATR 2.0↔3.0 / ATR 변경해도 유사해야 신뢰
+5. **Keep it simple / 단순함 유지** — more rules → curve fitting / 조건 증가 → 과적합 위험
 
 ---
 
-## 면책 조항
+## ML Roadmap / 머신러닝 기반 확장 방향
+
+### Short-term (1–3 months) / 단기 (1~3개월)
+- **WebSocket quotes / WebSocket 실시간 호가** — implement `broker/websocket_client.py`
+- **async/event-driven** — REST polling → event architecture / REST 폴링 → 이벤트 기반
+- XGBoost/LightGBM score-weight optimization / 스코어 가중치 데이터 기반 최적화
+- **HMM regime classifier / HMM 체제 분류기** — upgrade regime detection
+
+### Mid-term (3–6 months) / 중기 (3~6개월)
+- **Portfolio optimizer** — risk parity, sector-neutral / 리스크 패리티·섹터 neutral
+- LSTM/Transformer multivariate forecasting / 다변량 시계열 예측
+- Fundamentals (PER, PBR, ROE) + technical multifactor / 재무 + 기술 멀티팩터
+- News sentiment (NLP) / 뉴스 감성 분석 결합
+
+### Long-term (6+ months) / 장기 (6개월+)
+- RL (PPO/DQN) position-sizing agent / 강화학습 포지션 사이징
+- Ensemble: technical + fundamental + sentiment + regime / 앙상블 통합
+- Risk-parity portfolio optimization / 리스크 패리티 최적화
+
+---
+
+## Disclaimer / 면책 조항
+
+This project is for **educational and research purposes only**.  
+We are not responsible for losses from actual trading.  
+**Backtest returns ≠ real returns.** Trade at your own risk.
 
 이 프로젝트는 **교육 및 연구 목적**으로 작성되었습니다.  
 실제 투자에서의 손실에 대해 책임지지 않습니다.  

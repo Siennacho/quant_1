@@ -1,7 +1,8 @@
 """
-safety.py - paper trading 안전장치
+safety.py - Paper-trading safety guards / 모의투자 안전장치
 
-실거래 방지, 일일 한도, panic_sell_all 등.
+Blocks live trading, enforces daily limits, panic_sell_all, etc.
+실거래 방지, 일일 한도, panic_sell_all 등을 적용합니다.
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ logger = logging.getLogger(__name__)
 
 
 class SafetyGuard:
-    """모의투자 전용 안전 규칙."""
+    """Paper-trading safety rules (mock only) / 모의투자 전용 안전 규칙."""
 
     def __init__(
         self,
@@ -28,10 +29,10 @@ class SafetyGuard:
         orders: Optional[OrderManager] = None,
     ):
         """
-        Args:
-            cfg: 브로커 설정
-            account: 계좌 관리자
-            orders: 주문 관리자
+        Args / 인자:
+            cfg: Broker settings / 브로커 설정
+            account: Account manager / 계좌 관리자
+            orders: Order manager / 주문 관리자
         """
         self.cfg = cfg or broker_config
         self.account = account or AccountManager(cfg=self.cfg)
@@ -42,10 +43,11 @@ class SafetyGuard:
 
     def enforce_startup(self) -> None:
         """
+        Validate paper-only mode at startup; exit process on failure.
         시작 시 paper-only 검증. 실패 시 프로세스 종료.
 
-        Raises:
-            SystemExit: 안전 조건 불충족
+        Raises / 예외:
+            SystemExit: Safety conditions not met / 안전 조건 불충족
         """
         self.cfg.validate_paper_only()
         logger.info(
@@ -55,22 +57,22 @@ class SafetyGuard:
         )
 
     def is_market_hours(self, now: Optional[datetime] = None) -> bool:
-        """장중(09:00~15:20 KST) 여부."""
+        """Whether within market hours (09:00~15:20 KST) / 장중(09:00~15:20 KST) 여부."""
         now = now or datetime.now()
         open_min = self.cfg.market_open_hour * 60 + self.cfg.market_open_minute
         close_min = self.cfg.market_close_hour * 60 + self.cfg.market_close_minute
         cur = now.hour * 60 + now.minute
-        # 주말 제외
+        # Exclude weekends / 주말 제외
         if now.weekday() >= 5:
             return False
         return open_min <= cur <= close_min
 
     def can_place_order(self, balance: Optional[Dict[str, Any]] = None) -> tuple[bool, str]:
         """
-        주문 가능 여부 검사.
+        Check whether an order may be placed / 주문 가능 여부 검사.
 
-        Returns:
-            (허용 여부, 사유)
+        Returns / 반환값:
+            (allowed, reason) / (허용 여부, 사유)
         """
         if self._halted:
             return False, f"halted: {self._halt_reason}"
@@ -93,21 +95,21 @@ class SafetyGuard:
         return True, "ok"
 
     def record_order(self) -> None:
-        """주문 1건 카운트."""
+        """Increment daily order count by one / 주문 1건 카운트."""
         self.daily_order_count += 1
 
     def halt(self, reason: str) -> None:
-        """시스템 일시 중단."""
+        """Halt the system / 시스템 일시 중단."""
         self._halted = True
         self._halt_reason = reason
         logger.error("[SAFETY HALT] %s", reason)
 
     def panic_sell_all(self) -> List[str]:
         """
-        긴급 전량 매도 (모의투자).
+        Emergency full liquidation (paper trading) / 긴급 전량 매도 (모의투자).
 
-        Returns:
-            제출된 주문 internal_id 목록
+        Returns / 반환값:
+            List of submitted order internal_ids / 제출된 주문 internal_id 목록
         """
         logger.warning("[PANIC] 전량 매도 시작 (모의투자)")
         balance = self.account.refresh()
@@ -130,5 +132,5 @@ class SafetyGuard:
 
     @property
     def is_halted(self) -> bool:
-        """중단 상태."""
+        """Whether the system is halted / 중단 상태."""
         return self._halted

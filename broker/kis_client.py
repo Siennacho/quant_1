@@ -1,7 +1,8 @@
 """
-kis_client.py - 한국투자증권 REST API 래퍼 (모의투자 전용)
+kis_client.py - KIS REST API wrapper (paper only) / REST API 래퍼 (모의투자 전용)
 
-retry, timeout, logging 포함.
+Includes retry, timeout, and error logging.
+retry, timeout, logging을 포함합니다.
 """
 
 from __future__ import annotations
@@ -20,13 +21,13 @@ logger = logging.getLogger(__name__)
 
 
 def _error_logger(cfg: BrokerLiveConfig):
-    """순환 import 방지를 위한 지연 import."""
+    """Lazy import to avoid circular dependencies / 순환 import 방지를 위한 지연 import."""
     from live.logger_utils import ErrorLogger
     return ErrorLogger(cfg)
 
 
 class KISClient:
-    """한국투자증권 Open API REST 클라이언트."""
+    """KIS Open API REST client / 한국투자증권 Open API REST 클라이언트."""
 
     def __init__(
         self,
@@ -34,9 +35,9 @@ class KISClient:
         auth: Optional[KISAuth] = None,
     ):
         """
-        Args:
-            cfg: 브로커 설정
-            auth: 인증 객체 (없으면 새로 생성)
+        Args / 인자:
+            cfg: Broker settings / 브로커 설정
+            auth: Auth object (created if omitted) / 인증 객체 (없으면 새로 생성)
         """
         self.cfg = cfg or broker_config
         self.auth = auth or KISAuth(self.cfg)
@@ -44,7 +45,7 @@ class KISClient:
         self._last_request_at: float = 0.0
 
     def _rate_limit_wait(self) -> None:
-        """연속 요청 간격을 두어 rate limit을 완화합니다."""
+        """Space consecutive requests to ease rate limiting / 연속 요청 간격을 두어 rate limit을 완화합니다."""
         elapsed = time.time() - self._last_request_at
         if elapsed < self.cfg.min_request_interval_sec:
             time.sleep(self.cfg.min_request_interval_sec - elapsed)
@@ -58,20 +59,20 @@ class KISClient:
         json_body: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """
-        공통 HTTP 요청 (retry 포함).
+        Common HTTP request with retry / 공통 HTTP 요청 (retry 포함).
 
-        Args:
-            method: GET / POST
-            path: API 경로 (base_url 제외)
-            tr_id: 거래 ID
-            params: 쿼리 파라미터
-            json_body: POST body
+        Args / 인자:
+            method: GET or POST / GET 또는 POST
+            path: API path (excluding base_url) / API 경로 (base_url 제외)
+            tr_id: Transaction ID / 거래 ID
+            params: Query parameters / 쿼리 파라미터
+            json_body: POST request body / POST 요청 본문
 
-        Returns:
-            API JSON 응답
+        Returns / 반환값:
+            API JSON response / API JSON 응답
 
-        Raises:
-            RuntimeError: 모든 재시도 실패 시
+        Raises / 예외:
+            RuntimeError: When all retries fail / 모든 재시도 실패 시
         """
         url = f"{self.cfg.base_url}{path}"
         last_error: Optional[str] = None
@@ -134,7 +135,7 @@ class KISClient:
         raise RuntimeError(f"API 요청 실패 ({path}): {last_error}")
 
     def _account_params(self) -> Dict[str, str]:
-        """계좌 공통 파라미터."""
+        """Common account parameters / 계좌 공통 파라미터."""
         return {
             "CANO": self.cfg.account_no,
             "ACNT_PRDT_CD": self.cfg.account_product_code,
@@ -142,13 +143,13 @@ class KISClient:
 
     def get_current_price(self, ticker: str) -> float:
         """
-        종목 현재가 조회.
+        Fetch current price for a ticker / 종목 현재가 조회.
 
-        Args:
-            ticker: 종목 코드 (6자리)
+        Args / 인자:
+            ticker: Ticker code (6 digits) / 종목 코드 (6자리)
 
-        Returns:
-            현재가 (원). 실패 시 0.0
+        Returns / 반환값:
+            Current price (KRW); 0.0 on failure / 현재가 (원). 실패 시 0.0
         """
         try:
             result = self._request(
@@ -165,12 +166,12 @@ class KISClient:
 
     def get_orderbook(self, ticker: str) -> Dict[str, float]:
         """
-        호가(매수/매도 1호가) 조회.
+        Fetch order book (best bid/ask) / 호가(매수/매도 1호가) 조회.
 
-        Args:
-            ticker: 종목 코드
+        Args / 인자:
+            ticker: Ticker code / 종목 코드
 
-        Returns:
+        Returns / 반환값:
             {"best_bid", "best_ask", "spread_pct", "current_price"}
         """
         default = {
@@ -211,12 +212,12 @@ class KISClient:
 
     def get_account_balance(self) -> Dict[str, Any]:
         """
-        계좌 예수금·총평가 조회.
+        Fetch account cash and total valuation / 계좌 예수금·총평가 조회.
 
-        Returns:
+        Returns / 반환값:
             {"cash", "total", "positions": [...]}
         """
-        tr_id = "VTTC8434R"  # 모의투자 잔고
+        tr_id = "VTTC8434R"  # Paper-trading balance / 모의투자 잔고
         params = {
             **self._account_params(),
             "AFHR_FLPR_YN": "N",
@@ -273,7 +274,7 @@ class KISClient:
             return {"cash": 0.0, "total": 0.0, "positions": []}
 
     def get_positions(self) -> List[Dict[str, Any]]:
-        """보유 종목 목록만 반환."""
+        """Return held positions only / 보유 종목 목록만 반환."""
         return self.get_account_balance().get("positions", [])
 
     def send_order(
@@ -284,16 +285,16 @@ class KISClient:
         side: str,
     ) -> Tuple[bool, str]:
         """
-        지정가 주문 전송 (시장가 금지).
+        Send a limit order (market orders prohibited) / 지정가 주문 전송 (시장가 금지).
 
-        Args:
-            ticker: 종목 코드
-            quantity: 수량
-            price: 지정가 (원, 정수)
-            side: "BUY" 또는 "SELL"
+        Args / 인자:
+            ticker: Ticker code / 종목 코드
+            quantity: Quantity / 수량
+            price: Limit price (KRW, integer) / 지정가 (원, 정수)
+            side: "BUY" or "SELL" / "BUY" 또는 "SELL"
 
-        Returns:
-            (성공 여부, 주문번호 또는 오류 메시지)
+        Returns / 반환값:
+            (success, order number or error message) / (성공 여부, 주문번호 또는 오류 메시지)
         """
         if side.upper() == "BUY":
             tr_id = "VTTC0802U"
@@ -305,7 +306,7 @@ class KISClient:
         body = {
             **self._account_params(),
             "PDNO": ticker,
-            "ORD_DVSN": "00",  # 지정가만
+            "ORD_DVSN": "00",  # Limit orders only / 지정가만
             "ORD_QTY": str(quantity),
             "ORD_UNPR": str(price),
         }
@@ -347,23 +348,23 @@ class KISClient:
 
     def cancel_order(self, order_no: str, ticker: str, quantity: int) -> Tuple[bool, str]:
         """
-        주문 취소.
+        Cancel an order / 주문 취소.
 
-        Args:
-            order_no: 원주문번호
-            ticker: 종목 코드
-            quantity: 취소 수량
+        Args / 인자:
+            order_no: Original order number / 원주문번호
+            ticker: Ticker code / 종목 코드
+            quantity: Quantity to cancel / 취소 수량
 
-        Returns:
-            (성공 여부, 메시지)
+        Returns / 반환값:
+            (success, message) / (성공 여부, 메시지)
         """
-        tr_id = "VTTC0803U"  # 모의투자 취소
+        tr_id = "VTTC0803U"  # Paper-trading cancel / 모의투자 취소
         body = {
             **self._account_params(),
             "KRX_FWDG_ORD_ORGNO": "",
             "ORGN_ODNO": order_no,
             "ORD_DVSN": "00",
-            "RVSE_CNCL_DVSN_CD": "02",  # 취소
+            "RVSE_CNCL_DVSN_CD": "02",  # Cancel / 취소
             "ORD_QTY": str(quantity),
             "ORD_UNPR": "0",
             "PDNO": ticker,
@@ -384,15 +385,15 @@ class KISClient:
 
     def get_order_status(self, order_no: str) -> Dict[str, Any]:
         """
-        당일 주문·체결 내역에서 주문 상태 조회.
+        Look up order status from today's order/fill history / 당일 주문·체결 내역에서 주문 상태 조회.
 
-        Args:
-            order_no: 주문번호
+        Args / 인자:
+            order_no: Order number / 주문번호
 
-        Returns:
+        Returns / 반환값:
             {"status", "filled_qty", "remaining_qty", "avg_fill_price", "raw"}
         """
-        tr_id = "VTTC8001R"  # 모의투자 주문체결 조회
+        tr_id = "VTTC8001R"  # Paper-trading order/fill inquiry / 모의투자 주문체결 조회
         params = {
             **self._account_params(),
             "INQR_DVSN": "00",

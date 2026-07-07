@@ -1,7 +1,8 @@
 """
-scheduler.py - paper trading 일일 스케줄러
+scheduler.py - Daily paper-trading scheduler / 모의투자 일일 스케줄러
 
-장 전 universe/regime → 장중 signal/execution/monitor → 장후 리포트
+Pre-market universe/regime → intraday signal/execution → post-market report.
+장 전 universe/regime → 장중 signal/execution/monitor → 장후 리포트.
 """
 
 from __future__ import annotations
@@ -26,9 +27,10 @@ logger = logging.getLogger(__name__)
 
 
 class DailyReportGenerator:
-    """하루 종료 후 paper trading 리포트 생성."""
+    """Generate end-of-day paper trading report / 하루 종료 후 리포트 생성."""
 
     def __init__(self, cfg: Optional[BrokerLiveConfig] = None):
+        """Initialize report generator / 리포트 생성기 초기화."""
         self.cfg = cfg or broker_config
 
     def generate(
@@ -37,10 +39,10 @@ class DailyReportGenerator:
         executed_orders: int,
     ) -> Dict[str, Any]:
         """
-        daily_paper_report.csv에 한 줄 append.
+        Append one row to daily_paper_report.csv / daily_paper_report.csv에 한 줄 append.
 
-        Returns:
-            리포트 dict
+        Returns / 반환값:
+            Report dict / 리포트 dict
         """
         signals = read_today_records("signals", self.cfg)
         orders = read_today_records("orders", self.cfg)
@@ -89,11 +91,7 @@ class DailyReportGenerator:
 
 
 class PaperTradingScheduler:
-    """
-    모의투자 paper trading 메인 스케줄러.
-
-    [교육/연구 목적 — 실거래 아님]
-    """
+    """Main paper-trading scheduler (mock only) / 모의투자 메인 스케줄러."""
 
     def __init__(
         self,
@@ -102,10 +100,10 @@ class PaperTradingScheduler:
         once: bool = False,
     ):
         """
-        Args:
-            cfg: 브로커 설정
-            app_cfg: 전략 설정
-            once: True면 1회 스캔 후 종료 (테스트용)
+        Args / 인자:
+            cfg: Broker settings / 브로커 설정
+            app_cfg: Strategy settings / 전략 설정
+            once: If True, run one scan then exit (for testing) / True면 1회 스캔 후 종료 (테스트용)
         """
         self.cfg = cfg or broker_config
         self.app_cfg = app_cfg or app_config
@@ -126,7 +124,7 @@ class PaperTradingScheduler:
         self._post_market_done = False
 
     def run(self) -> None:
-        """메인 루프."""
+        """Main loop / 메인 루프."""
         self.safety.enforce_startup()
 
         if not self.client.auth.authenticate():
@@ -134,6 +132,10 @@ class PaperTradingScheduler:
             return
 
         logger.info("Paper Trading Scheduler 시작 (모의투자 전용)")
+
+        if self.once:
+            self._run_once_cycle()
+            return
 
         while True:
             now = datetime.now()
@@ -151,7 +153,7 @@ class PaperTradingScheduler:
                     break
 
             if self.once and self._pre_market_done:
-                # once 모드: pre + intraday 1회
+                # once mode: pre + intraday once / once 모드: pre + intraday 1회
                 if not self.safety.is_market_hours(now):
                     break
 
@@ -168,8 +170,17 @@ class PaperTradingScheduler:
             if self.once and self._pre_market_done and self._post_market_done:
                 break
 
+    def _run_once_cycle(self) -> None:
+        """One-shot test: run pre → intraday → post regardless of market hours / 1회 테스트: 장 시간·요일 무관하게 pre → intraday → post 순 실행."""
+        logger.info("=== once 모드: 1회 사이클 실행 ===")
+        self.pre_market_tasks()
+        self._pre_market_done = True
+        self.intraday_tasks()
+        self.post_market_tasks()
+        self._post_market_done = True
+
     def pre_market_tasks(self) -> None:
-        """장 시작 전: universe, regime."""
+        """Pre-market: universe and regime / 장 시작 전: universe, regime."""
         logger.info("=== 장 전 준비 ===")
         n = self.signal_engine.load_universe()
         if n == 0:
@@ -188,7 +199,7 @@ class PaperTradingScheduler:
         self.monitor.snapshot()
 
     def intraday_tasks(self) -> None:
-        """장중: signal → order → monitor."""
+        """Intraday: signal → order → monitor / 장중: signal → order → monitor."""
         if self.safety.is_halted:
             return
 
@@ -213,7 +224,7 @@ class PaperTradingScheduler:
         self.monitor.snapshot()
 
     def post_market_tasks(self) -> None:
-        """장 종료 후: 리포트."""
+        """Post-market: report / 장 종료 후: 리포트."""
         logger.info("=== 장 후 정리 ===")
         snap = self.monitor.snapshot()
         report = self.reporter.generate(
@@ -222,7 +233,7 @@ class PaperTradingScheduler:
         logger.info("일일 요약: %s", report)
 
     def _is_pre_market(self, now: datetime) -> bool:
-        """장 시작 전 준비 시간."""
+        """Pre-market preparation window / 장 시작 전 준비 시간."""
         if now.weekday() >= 5:
             return False
         open_min = self.cfg.market_open_hour * 60 + self.cfg.market_open_minute
@@ -231,7 +242,7 @@ class PaperTradingScheduler:
         return prep_start <= cur < open_min
 
     def _is_post_market(self, now: datetime) -> bool:
-        """장 종료 후."""
+        """After market close / 장 종료 후."""
         if now.weekday() >= 5:
             return True
         close_min = self.cfg.market_close_hour * 60 + self.cfg.market_close_minute

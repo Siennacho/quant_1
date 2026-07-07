@@ -1,7 +1,8 @@
 """
-live_execution_engine.py - 모의 주문 실행 및 체결 환경 검증
+live_execution_engine.py - Mock order execution and fill validation / 모의 주문 실행 및 체결 환경 검증
 
-자동매매 수익 추구가 아니라 execution/logging/monitoring 검증이 목적입니다.
+Goal: validate execution/logging/monitoring, not profit chasing.
+목적: 자동매매 수익이 아닌 execution/logging/monitoring 검증.
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ logger = logging.getLogger(__name__)
 
 
 class LiveExecutionEngine:
-    """시그널 → 지정가 주문 → 체결 폴링."""
+    """Signals → limit orders → fill polling / 시그널 → 지정가 주문 → 체결 폴링."""
 
     def __init__(
         self,
@@ -29,10 +30,10 @@ class LiveExecutionEngine:
         client: Optional[KISClient] = None,
     ):
         """
-        Args:
-            cfg: 브로커 설정
-            app_cfg: 포트폴리오/전략 설정
-            client: KIS 클라이언트
+        Args / 인자:
+            cfg: Broker settings / 브로커 설정
+            app_cfg: Portfolio/strategy settings / 포트폴리오/전략 설정
+            client: KIS client / KIS 클라이언트
         """
         self.cfg = cfg or broker_config
         self.app_cfg = app_cfg or app_config
@@ -44,13 +45,13 @@ class LiveExecutionEngine:
 
     def execute_signals(self, signals: List[Dict[str, Any]]) -> List[TrackedOrder]:
         """
-        시그널 목록을 지정가 주문으로 변환.
+        Convert signal list to limit orders / 시그널 목록을 지정가 주문으로 변환.
 
-        Args:
-            signals: live_signal_engine 출력
+        Args / 인자:
+            signals: Output from live_signal_engine / live_signal_engine 출력
 
-        Returns:
-            제출된 TrackedOrder 목록
+        Returns / 반환값:
+            List of submitted TrackedOrder / 제출된 TrackedOrder 목록
         """
         submitted: List[TrackedOrder] = []
         balance = self.account.refresh()
@@ -91,13 +92,13 @@ class LiveExecutionEngine:
 
                 max_invest = min(
                     cash * self.app_cfg.portfolio.max_position_size,
-                    cash * self.cfg.max_position_size_pct * 10,  # safety cap
+                    cash * self.cfg.max_position_size_pct * 10,  # safety cap / 안전 상한
                 )
                 shares = int(max_invest / price)
                 if shares <= 0:
                     continue
 
-                # 저유동성 경고
+                # Low-liquidity warning / 저유동성 경고
                 self._warn_low_liquidity(ticker)
 
                 ok, tracked, msg = self.orders.submit_limit_order(
@@ -113,16 +114,15 @@ class LiveExecutionEngine:
         return submitted
 
     def poll_pending_orders(self) -> List[TrackedOrder]:
-        """미체결 주문 상태 갱신."""
+        """Refresh status of pending orders / 미체결 주문 상태 갱신."""
         return self.orders.poll_all_pending()
 
     def _warn_low_liquidity(self, ticker: str) -> None:
-        """거래대금 부족 시 warning."""
+        """Warn when turnover is insufficient / 거래대금 부족 시 경고."""
         try:
             from execution import compute_avg_daily_turnover
 
-            # pykrx 기반 turnover는 별도 수집 없이 현재가×거래량 proxy 생략
-            # KIS 현재가만으로 간단 경고
+            # Simple warning using KIS current price only (pykrx turnover omitted) / KIS 현재가만으로 간단 경고 (pykrx turnover proxy 생략)
             price = self.client.get_current_price(ticker)
             if price <= 0:
                 logger.warning("[LOW LIQUIDITY?] %s — 현재가 조회 실패", ticker)

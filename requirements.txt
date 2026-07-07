@@ -1,32 +1,33 @@
 # ============================================================
+# Korean Equity Quant Trading System — Dependencies
 # 한국 주식 퀀트 트레이딩 시스템 - 의존성 패키지
 # ============================================================
 
-# 데이터 수집
-pykrx>=1.0.45           # 한국거래소 주식 데이터 (OHLCV, 재무 등)
-FinanceDataReader>=0.9.50  # 다양한 금융 데이터 소스 통합
-yfinance>=0.2.18        # Yahoo Finance (보조 데이터)
+# Data collection / 데이터 수집
+pykrx>=1.0.45           # KRX OHLCV (primary) / 한국거래소 주식 데이터
+FinanceDataReader>=0.9.50  # Multi-source finance data / 금융 데이터 통합
+yfinance>=0.2.18        # Yahoo Finance (auxiliary) / 보조 데이터
 
-# 데이터 처리
+# Data processing / 데이터 처리
 pandas>=2.0.0
 numpy>=1.24.0
 
-# 기술적 분석
-ta>=0.10.2              # Technical Analysis 라이브러리 (RSI, MACD 등)
+# Technical analysis / 기술적 분석
+ta>=0.10.2              # RSI, MACD, etc. / 기술적 지표
 
-# 시각화
+# Visualization / 시각화
 matplotlib>=3.7.0
 seaborn>=0.12.0
-plotly>=5.14.0          # 인터랙티브 차트
+plotly>=5.14.0          # Interactive charts / 인터랙티브 차트
 
-# 알림
-requests>=2.28.0        # 텔레그램 봇 API 호출용
-python-telegram-bot>=20.0  # 텔레그램 공식 라이브러리
+# Notifications / 알림
+requests>=2.28.0        # Telegram bot API / 텔레그램 API
+python-telegram-bot>=20.0
 
-# 유틸리티
-python-dotenv>=1.0.0    # 환경변수 관리 (.env 파일)
-tqdm>=4.65.0            # 진행률 표시
-loguru>=0.7.0           # 향상된 로깅
+# Utilities / 유틸리티
+python-dotenv>=1.0.0    # .env management / 환경변수 관리
+tqdm>=4.65.0            # Progress bar / 진행률 표시
+loguru>=0.7.0           # Enhanced logging / 향상된 로깅
 
-# 수치 계산
+# Numerics / 수치 계산
 scipy>=1.10.0

@@ -1,7 +1,8 @@
 """
-config 패키지 — app 설정(config.py) + broker_config 통합.
+config package — app config (config.py) + broker_config / app 설정 + broker_config 통합
 
-루트 config.py와 공존하기 위해 app 설정은 importlib로 로드합니다.
+Loads root config.py via importlib to avoid package name collision.
+루트 config.py와 공존하기 위해 importlib로 로드합니다.
 """
 
 from __future__ import annotations
@@ -11,7 +12,7 @@ from pathlib import Path
 
 from config.broker_config import BrokerLiveConfig, broker_config
 
-# 루트 config.py 로드 (패키지명 충돌 회피)
+# Load root config.py (avoid package name collision) / 루트 config.py 로드 (패키지명 충돌 회피)
 _config_py = Path(__file__).resolve().parent.parent / "config.py"
 _spec = importlib.util.spec_from_file_location("_app_config_py", _config_py)
 _mod = importlib.util.module_from_spec(_spec)

@@ -1,119 +1,36 @@
 """
-strategy_v2.py - 개선된 전략: Momentum + Trend Following + Regime-Aware Risk Management
+strategy_v2.py - Improved strategy: Momentum + Trend + Regime-Aware Risk
+                 개선 전략: Momentum + Trend Following + Regime-Aware Risk Management
 
 ═══════════════════════════════════════════════════════════════════════════
-  현재 전략의 핵심 실패 원인 분석
+  v1 failure analysis / v1 핵심 실패 원인
 ═══════════════════════════════════════════════════════════════════════════
 
-  실패 원인 #1: MA20 Exit의 과민반응 [가장 큰 원인]
-  ─────────────────────────────────────────────────
-  MA20 이탈 1회로 즉시 매도 → 정상 조정을 "추세 붕괴"로 오인
-  결과: "낮게 팔고 더 높게 재진입" 반복
-
-  실패 원인 #2: 고정 손절(-3%)이 변동성 무시
-  ──────────────────────────────────────────────
-  변동성 높은 종목은 하루 만에 -3% 가능 → 즉시 손절
-  실제 추세 붕괴가 아닌 일시적 흔들림
-
-  실패 원인 #3: 시장 체제 무관 동일 파라미터 적용
-  ───────────────────────────────────────────────────
-  상승장/하락장/횡보장에 동일한 손절선, 진입 기준 → 환경에 부적합
-
-  실패 원인 #4: RSI < 75 필터가 강세주 제외
-  ──────────────────────────────────────────────
-  강한 추세주는 RSI가 70~80 구간에서 오랫동안 머묾
-  → RSI 상한으로 강세주를 모두 제외하는 역효과
-
-  실패 원인 #5: 과도한 현금화 → 상승장 참여 부족
-  ────────────────────────────────────────────────
-  잦은 손절 → 현금 증가 → 신규 매수 느린 재진입 → 상승 놓침
+  #1 MA20 exit too sensitive → normal pullbacks trigger sell / MA20 이탈 즉시 매도 → 정상 조정을 추세 붕괴로 오인
+  #2 Fixed -3% stop ignores volatility / 고정 손절이 변동성 무시
+  #3 Same params in all regimes / 체제 무관 동일 파라미터
+  #4 RSI < 75 excludes strong trends / RSI 필터가 강세주 제외
+  #5 Frequent stops → cash drag in bull markets / 과도한 현금화
 
 ═══════════════════════════════════════════════════════════════════════════
-  개선 포인트 TOP 5
+  v2 improvements TOP 5 / 개선 포인트 TOP 5
 ═══════════════════════════════════════════════════════════════════════════
 
-  1. MA20 exit → ATR Trailing Stop으로 교체
-     WHY: 변동성에 자동 적응, 추세 중 청산 방지
-
-  2. 고정 손절 → 변동성 비례 손절 (ATR × multiplier)
-     WHY: 각 종목의 실제 노이즈 수준에 맞는 손절
-
-  3. 시장 체제 감지 → 체제별 파라미터 자동 전환
-     WHY: 상승장엔 공격적으로, 하락장엔 방어적으로
-
-  4. RSI 필터 완화 + ADX 추세 강도 추가
-     WHY: RSI 높아도 강한 추세이면 유효, ADX로 추세 강도 확인
-
-  5. 분할 익절 + 재진입 Cooldown
-     WHY: 일부 수익 확보하면서 추세 더 탈 기회 유지
+  1. ATR trailing stop (replaces MA20 exit) / ATR 트레일링 스탑 (MA20 exit 대체)
+  2. Volatility-proportional stop (ATR × multiplier) / 변동성 비례 손절
+  3. Regime detection → auto param switch / 시장 체제별 파라미터 자동 전환
+  4. Relaxed RSI + ADX trend filter / RSI 완화 + ADX 추세 강도 필터
+  5. Partial take-profit + re-entry cooldown / 분할 익절 + 재진입 Cooldown
 
 ═══════════════════════════════════════════════════════════════════════════
-  개선된 전략 Pseudo-Code
+  Recommended ranges / 추천 파라미터 범위
 ═══════════════════════════════════════════════════════════════════════════
 
-  FOR each trading_day:
-
-    # 1. 시장 체제 감지
-    regime = detect_regime(kospi_data)
-    params = get_params(regime)
-
-    # 2. 기존 포지션 관리 (매도 먼저)
-    FOR each position in portfolio:
-      action, ratio, reason = exit_manager.check_exit(
-        ticker, trailing_stop, current_price, atr, ...
-      )
-      IF action == SELL_ALL:
-        execute_sell(100%)
-      ELIF action == SELL_PARTIAL:
-        execute_sell(50%)  # 분할 익절
-
-    # 3. 신규 매수 (체제가 허용할 때만)
-    IF regime != BEAR AND positions < params.max_positions:
-      candidates = score_stocks(universe, date=today)
-      FOR each candidate (highest score first):
-        IF pass_entry_filters(candidate, regime):
-          size = calc_position_size(capital, atr, regime)
-          execute_buy(size)
-
-  ENTRY FILTERS (v2):
-    ✓ 종합 점수 ≥ params.min_score (체제별 다름)
-    ✓ MA20 > MA60 (중기 정배열)
-    ✓ MA60 > MA120 (장기 정배열)
-    ✓ ADX > 20 (추세 확인)
-    ✓ 현재가 > MA20
-    ✓ RSI ≤ 80 (기존 75에서 완화)  ← 변경
-    ✓ 변동성 ≤ 60% (기존 50%에서 완화)  ← 변경
-    ✓ 재진입 cooldown 통과
-    ✓ 체제가 매수 허용
-
-  EXIT FILTERS (v2):
-    ✓ ATR Trailing Stop (핵심)  ← 신규
-    ✓ Hard Stop: -max_vol_adjusted_stop  ← 변경
-    ✓ MA{params.ma_exit_period} N일 연속 이탈  ← 변경
-    ✓ 분할 익절 (+7%, +10%)  ← 신규
-    ✓ 목표 수익 달성
-    ✓ 최대 보유 기간
-
-═══════════════════════════════════════════════════════════════════════════
-  추천 파라미터 범위
-═══════════════════════════════════════════════════════════════════════════
-
-  ATR Trailing Stop 배수:
-    BULL: 2.5 ~ 3.5  (넓게 → 추세 유지)
-    SIDEWAYS: 1.5 ~ 2.5
-    BEAR: 1.0 ~ 1.5  (좁게 → 빠른 청산)
-
-  MA Exit 확인 일수:
-    2 ~ 4일 (1일은 너무 민감, 5일 이상은 너무 느림)
-
-  ADX 임계값:
-    20 ~ 30 (25가 가장 일반적으로 사용)
-
-  RSI 상한:
-    78 ~ 82 (기존 75 대신)
-
-  재진입 Cooldown:
-    7 ~ 15 영업일
+  ATR trailing: BULL 2.5–3.5 | SIDEWAYS 1.5–2.5 | BEAR 1.0–1.5 / ATR trailing: 상승 2.5–3.5 | 횡보 1.5–2.5 | 하락 1.0–1.5
+  MA exit confirm: 2–4 days / MA Exit 확인: 2~4일
+  ADX threshold: 20–30 (25 typical) / ADX 임계값: 20~30
+  RSI cap: 78–82 / RSI 상한: 78~82
+  Re-entry cooldown: 7–15 trading days / 재진입: 7~15 영업일
 """
 
 import numpy as np
@@ -148,69 +65,72 @@ logger = logging.getLogger(__name__)
 
 
 # ──────────────────────────────────────────────────────────────
-# v2 전략 설정
+# v2 strategy config / v2 전략 설정
 # ──────────────────────────────────────────────────────────────
 
 @dataclass
 class StrategyV2Config:
     """
-    개선된 전략 파라미터
+    Improved strategy parameters / 개선된 전략 파라미터
 
-    [파라미터 선택 근거]
+    [Parameter rationale / 파라미터 선택 근거]
       atr_multiplier_default = 2.5
+        → Research suggests 2–3 ATR is optimal for trend-following /
         → 연구에 의하면 2~3 ATR이 추세추종 전략에 최적 범위
+        → Too tight (1.5): frequent noise exits /
         → 너무 좁으면(1.5): 노이즈에 자주 청산
+        → Too wide (4.0): give back too much profit /
         → 너무 넓으면(4.0): 수익 반납이 많음
 
       adx_threshold = 22
-        → ADX 25 이상이 교과서적 기준이나
-        → 한국 시장 특성상 22 이상부터 유의미한 추세 형성
+        → Textbook ADX ≥25, but Korean market trends form meaningfully from 22 /
+        → ADX 25 이상이 교과서적 기준이나 한국 시장 특성상 22 이상부터 유의미한 추세 형성
 
       rsi_upper = 78
-        → 기존 75 → 78로 완화
-        → 강세장에서 RSI 75~80 구간 주식 제외 방지
+        → Relaxed from 75 → 78 to avoid excluding strong bull names /
+        → 기존 75 → 78로 완화, 강세장에서 RSI 75~80 구간 주식 제외 방지
 
       ma_exit_confirm_days = 2
-        → 단 1일 이탈은 무시 (노이즈)
-        → 2일 연속 이탈 = 진짜 추세 붕괴 가능성 높음
+        → Ignore single-day break (noise); 2-day break = likely trend failure /
+        → 단 1일 이탈은 무시 (노이즈), 2일 연속 이탈 = 진짜 추세 붕괴 가능성 높음
     """
-    # ── Entry 조건 ────────────────────────────────────────
-    adx_threshold: float = 22.0          # 추세 확인 ADX 임계값
-    rsi_upper: float = 78.0              # RSI 상한 완화 (기존 75)
-    max_volatility_annual: float = 0.60  # 연 변동성 상한 완화 (기존 50%)
-    min_score: float = 58.0             # 최소 종합 점수 (체제에 따라 override)
+    # ── Entry conditions / Entry 조건 ────────────────────────
+    adx_threshold: float = 22.0          # ADX trend threshold / 추세 확인 ADX 임계값
+    rsi_upper: float = 78.0              # RSI upper cap (was 75) / RSI 상한 완화 (기존 75)
+    max_volatility_annual: float = 0.60  # Annual vol cap (was 50%) / 연 변동성 상한 완화 (기존 50%)
+    min_score: float = 58.0             # Min composite score (regime may override) / 최소 종합 점수 (체제에 따라 override)
 
-    # ── ATR Trailing Stop ─────────────────────────────────
-    atr_multiplier_bull: float = 3.0     # 상승장: 넓은 trailing
-    atr_multiplier_sideways: float = 2.5 # 횡보장: 중간
-    atr_multiplier_bear: float = 1.5     # 하락장: 좁은 trailing
-    atr_multiplier_highvol: float = 3.5  # 고변동: 아주 넓은 trailing
+    # ── ATR Trailing Stop / ATR 트레일링 스탑 ─────────────────────────────────
+    atr_multiplier_bull: float = 3.0     # Bull: wide trailing / 상승장: 넓은 trailing
+    atr_multiplier_sideways: float = 2.5 # Sideways: medium / 횡보장: 중간
+    atr_multiplier_bear: float = 1.5     # Bear: tight trailing / 하락장: 좁은 trailing
+    atr_multiplier_highvol: float = 3.5  # High vol: very wide trailing / 고변동: 아주 넓은 trailing
 
-    # ── MA Exit ───────────────────────────────────────────
-    ma_exit_period_bull: int = 60        # 상승장: MA60 기준 (덜 민감)
-    ma_exit_period_default: int = 20     # 기본: MA20
+    # ── MA Exit / MA 이탈 exit ───────────────────────────────────────────
+    ma_exit_period_bull: int = 60        # Bull: MA60 (less sensitive) / 상승장: MA60 기준 (덜 민감)
+    ma_exit_period_default: int = 20     # Default: MA20 / 기본: MA20
 
-    # ── 분할 익절 ─────────────────────────────────────────
+    # ── Partial take-profit / 분할 익절 ─────────────────────────────────────────
     enable_partial_tp: bool = True
-    partial_tp_trigger: float = 0.70     # 목표 수익의 70%에서 1차 익절
-    partial_tp_ratio: float = 0.50       # 1차 익절 시 보유의 50% 매도
+    partial_tp_trigger: float = 0.70     # 1st TP at 70% of target / 목표 수익의 70%에서 1차 익절
+    partial_tp_ratio: float = 0.50       # Sell 50% on 1st TP / 1차 익절 시 보유의 50% 매도
 
-    # ── 재진입 Cooldown ───────────────────────────────────
-    cooldown_days: int = 10              # 손절 후 N 영업일 재진입 금지
+    # ── Re-entry cooldown / 재진입 Cooldown ───────────────────────────────────
+    cooldown_days: int = 10              # No re-entry for N business days after stop / 손절 후 N 영업일 재진입 금지
 
-    # ── 포지션 사이징 ─────────────────────────────────────
-    target_risk_per_trade: float = 0.008  # 거래당 목표 리스크 (자본 0.8%)
+    # ── Position sizing / 포지션 사이징 ─────────────────────────────────────
+    target_risk_per_trade: float = 0.008  # Target risk per trade (0.8% of capital) / 거래당 목표 리스크 (자본 0.8%)
     max_position_ratio: float = 0.20
     min_position_ratio: float = 0.03
 
 
 # ──────────────────────────────────────────────────────────────
-# v2 포지션 (Trailing Stop 포함)
+# v2 position (with trailing stop) / v2 포지션 (Trailing Stop 포함)
 # ──────────────────────────────────────────────────────────────
 
 @dataclass
 class PositionV2:
-    """개선된 포지션 (trailing stop 상태 포함)"""
+    """Improved position with trailing stop state / 개선된 포지션 (trailing stop 상태 포함)"""
     ticker: str
     entry_price: float
     entry_date: pd.Timestamp
@@ -220,20 +140,25 @@ class PositionV2:
 
 
 # ──────────────────────────────────────────────────────────────
-# v2 백테스트 엔진
+# v2 backtest engine / v2 백테스트 엔진
 # ──────────────────────────────────────────────────────────────
 
 class BacktestEngineV2:
     """
+    Improved backtest engine /
     개선된 백테스트 엔진
 
-    기존 BacktestEngine과의 차이:
-      - 시장 체제 감지 → 체제별 파라미터 자동 변환
-      - ATR Trailing Stop (MA20 단순 exit 대체)
-      - 변동성 비례 포지션 사이징
-      - 분할 익절 지원
-      - 재진입 Cooldown
-      - MA exit N일 연속 확인
+    Differences from BacktestEngine / 기존 BacktestEngine과의 차이:
+      - Regime detection → auto param switch by regime /
+        시장 체제 감지 → 체제별 파라미터 자동 변환
+      - ATR trailing stop (replaces simple MA20 exit) /
+        ATR Trailing Stop (MA20 단순 exit 대체)
+      - Volatility-proportional position sizing /
+        변동성 비례 포지션 사이징
+      - Partial take-profit support / 분할 익절 지원
+      - Re-entry cooldown / 재진입 Cooldown
+      - MA exit requires N consecutive days below MA /
+        MA exit N일 연속 확인
     """
 
     def __init__(
@@ -270,7 +195,7 @@ class BacktestEngineV2:
             name_map=self.name_map,
         )
 
-        # 모듈 초기화
+        # Module init / 모듈 초기화
         self.fe = FeatureEngineer(cfg)
         self.scorer = StockScorer(cfg)
         self.regime_detector = RegimeDetector()
@@ -310,10 +235,10 @@ class BacktestEngineV2:
         logger.info("시장 체제 사전 분류 중...")
         self._regime_series = self.regime_detector.detect(market_data)
 
-    # ── ATR 조회 헬퍼 ──────────────────────────────────────
+    # ── ATR lookup helper / ATR 조회 헬퍼 ──────────────────────────────────────
 
     def _get_atr(self, ticker: str, date: pd.Timestamp) -> float:
-        """특정 날짜의 ATR을 가져옵니다."""
+        """Return ATR on a given date / 특정 날짜의 ATR을 가져옵니다."""
         df = self.featured_data.get(ticker)
         if df is None:
             return 0.0
@@ -324,7 +249,7 @@ class BacktestEngineV2:
         return float(atr) if not pd.isna(atr) else df_at["Close"].iloc[-1] * 0.02
 
     def _get_atr_multiplier(self, regime: Regime) -> float:
-        """체제별 ATR trailing stop 배수 반환"""
+        """Return ATR trailing stop multiplier by regime / 체제별 ATR trailing stop 배수 반환"""
         v2 = self.v2cfg
         mapping = {
             Regime.BULL: v2.atr_multiplier_bull,
@@ -334,7 +259,7 @@ class BacktestEngineV2:
         }
         return mapping.get(regime, v2.atr_multiplier_sideways)
 
-    # ── 진입 필터 (v2) ─────────────────────────────────────
+    # ── Entry filter (v2) / 진입 필터 (v2) ─────────────────────────────────────
 
     def _check_entry_v2(
         self,
@@ -346,14 +271,14 @@ class BacktestEngineV2:
         market_df: pd.DataFrame,
     ) -> Tuple[bool, str]:
         """
-        개선된 매수 진입 필터
+        Improved buy entry filter / 개선된 매수 진입 필터
 
-        v1 대비 변경 사항:
-          - ADX 추세 강도 필터 추가
-          - RSI 상한 완화 (75 → 78)
-          - 변동성 상한 완화 (50% → 60%)
-          - 재진입 Cooldown 체크 추가
-          - 체제별 최소 점수 사용
+        Changes vs v1 / v1 대비 변경 사항:
+          - ADX trend strength filter added / ADX 추세 강도 필터 추가
+          - RSI cap relaxed (75 → 78) / RSI 상한 완화 (75 → 78)
+          - Vol cap relaxed (50% → 60%) / 변동성 상한 완화 (50% → 60%)
+          - Re-entry cooldown check / 재진입 Cooldown 체크 추가
+          - Regime-specific min score / 체제별 최소 점수 사용
         """
         v2 = self.v2cfg
         df = self.featured_data.get(ticker)
@@ -364,25 +289,25 @@ class BacktestEngineV2:
         if len(df_at) < 60:
             return False, "데이터 부족"
 
-        # ── 재진입 Cooldown 체크 ──────────────────────────
+        # ── Re-entry cooldown check / 재진입 Cooldown 체크 ──────────────────────────
         if not self.exit_manager.can_enter(ticker, current_date):
             return False, f"Cooldown 기간 중"
 
         last = df_at.iloc[-1]
 
-        # ── 체제별 최소 점수 ──────────────────────────────
+        # ── Regime-specific min score / 체제별 최소 점수 ──────────────────────────────
         min_score = regime_params.min_score_threshold
         if score < min_score:
             return False, f"점수 부족 ({score:.1f} < {min_score})"
 
-        # ── 시장 필터 ──────────────────────────────────────
+        # ── Market filter / 시장 필터 ──────────────────────────────────────
         scfg = self.cfg.strategy
         if scfg.use_market_filter and len(market_df) >= 20:
             mkt_ma20 = market_df["Close"].rolling(20).mean().iloc[-1]
             if market_df["Close"].iloc[-1] < mkt_ma20:
                 return False, "시장 하락 추세"
 
-        # ── MA 정배열 (중장기) ────────────────────────────
+        # ── MA bullish alignment (medium/long) / MA 정배열 (중장기) ────────────────────────────
         ma20 = last.get("MA20", np.nan)
         ma60 = last.get("MA60", np.nan)
         ma120 = last.get("MA120", np.nan)
@@ -393,31 +318,31 @@ class BacktestEngineV2:
         if not pd.isna(ma60) and not pd.isna(ma120) and ma60 <= ma120:
             return False, "MA 역배열 (MA60 < MA120)"
 
-        # ── 현재가 > MA20 ─────────────────────────────────
+        # ── Price > MA20 / 현재가 > MA20 ─────────────────────────────────
         if not pd.isna(ma20) and last["Close"] <= ma20:
             return False, "현재가 MA20 아래"
 
-        # ── ADX 추세 강도 확인 (신규) ─────────────────────
+        # ── ADX trend strength (new) / ADX 추세 강도 확인 (신규) ─────────────────────
         adx = last.get("adx", np.nan) if "adx" in df_at.columns else np.nan
         if not pd.isna(adx) and adx < v2.adx_threshold:
             return False, f"ADX 추세 약함 ({adx:.1f} < {v2.adx_threshold})"
 
-        # ── RSI 상한 완화 (75 → 78) ───────────────────────
+        # ── Relaxed RSI cap (75 → 78) / RSI 상한 완화 (75 → 78) ───────────────────────
         rsi = last.get("rsi", np.nan)
         if not pd.isna(rsi) and rsi > v2.rsi_upper:
             return False, f"RSI 과매수 ({rsi:.1f} > {v2.rsi_upper})"
 
-        # ── 변동성 필터 완화 (50% → 60%) ──────────────────
+        # ── Relaxed vol filter (50% → 60%) / 변동성 필터 완화 (50% → 60%) ──────────────────
         vol = last.get("volatility_annual", np.nan)
         if not pd.isna(vol) and vol > v2.max_volatility_annual:
             return False, f"변동성 과다 ({vol:.1%})"
 
         return True, "v2 조건 충족"
 
-    # ── 핵심: 백테스트 실행 ────────────────────────────────
+    # ── Core: run backtest / 핵심: 백테스트 실행 ────────────────────────────────
 
     def run(self) -> BacktestResult:
-        """v2 백테스트 실행 (신호=종가, 체결=익일 시가)."""
+        """Run v2 backtest (signal=close, fill=next open) / v2 백테스트 실행 (신호=종가, 체결=익일 시가)."""
         all_dates = self.all_dates
         logger.info(f"v2 백테스트 시작: {all_dates[0].date()} ~ {all_dates[-1].date()} ({len(all_dates)}일)")
 
@@ -694,7 +619,7 @@ class BacktestEngineV2:
         ))
 
     def _get_prices_at_date(self, date: pd.Timestamp, field: str = "Close") -> Dict[str, float]:
-        """특정 날짜의 가격 딕셔너리."""
+        """Price dict for a given date / 특정 날짜의 가격 딕셔너리."""
         result = {}
         for ticker, df in self.featured_data.items():
             if date in df.index and field in df.columns:
@@ -731,7 +656,7 @@ class BacktestEngineV2:
         return recent_return < threshold
 
     def get_regime_distribution(self) -> pd.DataFrame:
-        """백테스트 중 체제 분포 요약"""
+        """Summarize regime distribution during backtest / 백테스트 중 체제 분포 요약"""
         if not self.regime_history:
             return pd.DataFrame()
         regime_series = pd.Series(
@@ -747,12 +672,12 @@ class BacktestEngineV2:
 
 
 # ──────────────────────────────────────────────────────────────
-# v1 vs v2 성과 비교 함수
+# v1 vs v2 performance comparison / v1 vs v2 성과 비교 함수
 # ──────────────────────────────────────────────────────────────
 
 def compare_strategies(result_v1, result_v2):
     """
-    v1과 v2 전략 성과를 비교 출력합니다.
+    Print v1 vs v2 performance comparison / v1과 v2 전략 성과를 비교 출력합니다.
     """
     import pandas as pd
 
@@ -807,9 +732,12 @@ def run_v1_v2_real_comparison(
     cfg=None,
 ) -> pd.DataFrame:
     """
+    Compare v1 vs v2 backtests on real KOSPI200 data /
     KOSPI200 실데이터로 v1 vs v2 백테스트 비교.
 
+    Uses the same universe, period, initial capital, and sector map /
     동일 universe·기간·초기자본·섹터맵을 사용합니다.
+    Results saved to results/v1_vs_v2_real.csv /
     결과는 results/v1_vs_v2_real.csv 에 저장됩니다.
     """
     import os
@@ -843,7 +771,7 @@ def run_v1_v2_real_comparison(
     if market_data.empty:
         raise RuntimeError("KOSPI 지수 데이터 수집 실패")
 
-    # 공통 날짜로 시장 데이터 정렬
+    # Align market data to common dates / 공통 날짜로 시장 데이터 정렬
     market_data = market_data.loc[
         market_data.index.isin(common_dates)
     ].sort_index()
@@ -896,13 +824,13 @@ def run_v1_v2_real_comparison(
 
 
 # ──────────────────────────────────────────────────────────────
-# 실행
+# Entry point / 실행
 # ──────────────────────────────────────────────────────────────
 
 if __name__ == "__main__":
     import argparse
 
-    parser = argparse.ArgumentParser(description="v1 vs v2 백테스트 비교")
+    parser = argparse.ArgumentParser(description="v1 vs v2 backtest comparison / v1 vs v2 백테스트 비교")
     parser.add_argument("--mode", choices=["real", "demo"], default="real")
     parser.add_argument("--start", default="2020-01-01")
     parser.add_argument("--end", default="2024-12-31")

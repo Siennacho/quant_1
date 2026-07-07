@@ -1,7 +1,8 @@
 """
-live_signal_engine.py - 실시간 시그널 생성 (백테스트 로직 재사용)
+live_signal_engine.py - Live signal generation (reuses backtest logic) / 실시간 시그널 생성 (백테스트 로직 재사용)
 
-lookahead bias 방지: 당일 종가가 확정되기 전에는 전일까지 데이터만 사용.
+Look-ahead prevention: use data through the prior day until today's close is final.
+당일 종가 확정 전에는 전일까지 데이터만 사용합니다.
 """
 
 from __future__ import annotations
@@ -24,7 +25,7 @@ logger = logging.getLogger(__name__)
 
 
 class LiveSignalEngine:
-    """실시간 매수/매도 시그널 엔진."""
+    """Real-time buy/sell signal engine / 실시간 매수/매도 시그널 엔진."""
 
     def __init__(
         self,
@@ -32,9 +33,9 @@ class LiveSignalEngine:
         app_cfg=None,
     ):
         """
-        Args:
-            cfg: 브로커 설정
-            app_cfg: 전략/데이터 설정 (config.Config)
+        Args / 인자:
+            cfg: Broker settings / 브로커 설정
+            app_cfg: Strategy/data settings (config.Config) / 전략/데이터 설정 (config.Config)
         """
         self.cfg = cfg or broker_config
         self.app_cfg = app_cfg or app_config
@@ -57,13 +58,13 @@ class LiveSignalEngine:
 
     def load_universe(self, lookback_days: int = 365) -> int:
         """
-        장 시작 전 universe 및 특징 데이터 로드.
+        Load universe and feature data before market open / 장 시작 전 universe 및 특징 데이터 로드.
 
-        Args:
-            lookback_days: 과거 데이터 일수
+        Args / 인자:
+            lookback_days: Number of past days of data / 과거 데이터 일수
 
-        Returns:
-            로드된 종목 수
+        Returns / 반환값:
+            Number of loaded tickers / 로드된 종목 수
         """
         end_date = datetime.now().strftime("%Y-%m-%d")
         start_date = (
@@ -110,12 +111,12 @@ class LiveSignalEngine:
         return len(self.featured_data)
 
     def update_regime(self) -> str:
-        """현재 시장 체제 계산 (전일까지 데이터 기준)."""
+        """Compute current market regime (data through prior day) / 현재 시장 체제 계산 (전일까지 데이터 기준)."""
         if self.market_data is None or self.market_data.empty:
             self.current_regime = "UNKNOWN"
             return self.current_regime
 
-        # lookahead 방지: 마지막 행(당일 미확정) 제외 가능
+        # Look-ahead prevention: optionally exclude last row (today not finalized) / Look-ahead 방지: 마지막 행(당일 미확정) 제외 가능
         md = self.market_data.iloc[:-1] if len(self.market_data) > 1 else self.market_data
         regime_series = self.regime_detector.detect(md)
         last = regime_series.iloc[-1]
@@ -125,8 +126,9 @@ class LiveSignalEngine:
 
     def _truncate_for_live(self, df: pd.DataFrame) -> pd.DataFrame:
         """
-        실시간 데이터 부족 시 fallback.
+        Fallback when live data is insufficient / 실시간 데이터 부족 시 fallback.
 
+        During market hours, today's OHLCV is incomplete so use data through prior day.
         장중에는 당일 OHLCV가 불완전하므로 전일까지 사용.
         """
         if df is None or df.empty:
@@ -141,14 +143,14 @@ class LiveSignalEngine:
         price_fetcher=None,
     ) -> List[Dict[str, Any]]:
         """
-        매수/매도 시그널 스캔.
+        Scan for buy/sell signals / 매수/매도 시그널 스캔.
 
-        Args:
-            held_tickers: 현재 보유 종목
-            price_fetcher: ticker → 현재가 함수 (KISClient.get_current_price)
+        Args / 인자:
+            held_tickers: Currently held tickers / 현재 보유 종목
+            price_fetcher: ticker → current price function (KISClient.get_current_price) / ticker → 현재가 함수 (KISClient.get_current_price)
 
-        Returns:
-            시그널 dict 리스트
+        Returns / 반환값:
+            List of signal dicts / 시그널 dict 리스트
         """
         held_tickers = held_tickers or []
         signals: List[Dict[str, Any]] = []
@@ -157,7 +159,7 @@ class LiveSignalEngine:
         if regime == "BEAR":
             logger.info("BEAR 체제 — 신규 매수 스킵")
 
-        # ── 매도 시그널 (보유 종목) ──
+        # ── Sell signals (held positions) / 매도 시그널 (보유 종목) ──
         for ticker in held_tickers:
             if ticker not in self.featured_data:
                 continue
@@ -178,7 +180,7 @@ class LiveSignalEngine:
                 sig = self._emit_signal(ticker, "SELL", 0.0, regime, current_price, reason)
                 signals.append(sig)
 
-        # ── 매수 시그널 ──
+        # ── Buy signals / 매수 시그널 ──
         if regime != "BEAR" and self.featured_data:
             truncated = {
                 t: self._truncate_for_live(df)
@@ -233,7 +235,7 @@ class LiveSignalEngine:
         price: float,
         reason: str,
     ) -> Dict[str, Any]:
-        """시그널 생성 및 로그."""
+        """Create signal and log it / 시그널 생성 및 로그."""
         record = {
             "ticker": ticker,
             "signal_type": signal_type,

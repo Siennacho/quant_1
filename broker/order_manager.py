@@ -1,7 +1,7 @@
 """
-order_manager.py - 지정가 주문 생성·추적·체결 폴링
+order_manager.py - Limit order create, track, poll / 지정가 주문 생성·추적·체결 폴링
 
-시장가 주문은 허용하지 않습니다.
+Market orders are not allowed. / 시장가 주문은 허용하지 않습니다.
 """
 
 from __future__ import annotations
@@ -21,18 +21,20 @@ logger = logging.getLogger(__name__)
 
 
 def _order_logger(cfg: BrokerLiveConfig):
+    """Lazy OrderLogger factory / OrderLogger 지연 생성."""
     from live.logger_utils import OrderLogger
     return OrderLogger(cfg)
 
 
 def _fill_logger(cfg: BrokerLiveConfig):
+    """Lazy FillLogger factory / FillLogger 지연 생성."""
     from live.logger_utils import FillLogger
     return FillLogger(cfg)
 
 
 @dataclass
 class TrackedOrder:
-    """내부 추적용 주문 레코드."""
+    """Internal order tracking record / 내부 추적용 주문 레코드."""
 
     internal_id: str
     broker_order_no: str
@@ -49,7 +51,7 @@ class TrackedOrder:
 
 
 class OrderManager:
-    """지정가 주문 실행 및 미체결 추적."""
+    """Limit order execution and pending-order tracking / 지정가 주문 실행 및 미체결 추적."""
 
     def __init__(
         self,
@@ -57,9 +59,9 @@ class OrderManager:
         cfg: Optional[BrokerLiveConfig] = None,
     ):
         """
-        Args:
-            client: KIS REST 클라이언트
-            cfg: 브로커 설정
+        Args / 인자:
+            client: KIS REST client / KIS REST 클라이언트
+            cfg: Broker settings / 브로커 설정
         """
         self.cfg = cfg or broker_config
         self.client = client or KISClient(self.cfg)
@@ -70,10 +72,10 @@ class OrderManager:
 
     def _compute_limit_price(self, side: str, orderbook: Dict[str, float]) -> int:
         """
-        호가 기반 지정가 계산.
+        Compute limit price from order book / 호가 기반 지정가 계산.
 
-        BUY:  best_ask × (1 + offset)
-        SELL: best_bid × (1 - offset)
+        BUY:  best_ask × (1 + offset) / 매도1호가 × (1 + offset)
+        SELL: best_bid × (1 - offset) / 매수1호가 × (1 - offset)
         """
         best_bid = orderbook.get("best_bid", 0.0)
         best_ask = orderbook.get("best_ask", 0.0)
@@ -90,10 +92,10 @@ class OrderManager:
 
     def _simulate_spread_fill_risk(self, spread_pct: float) -> bool:
         """
-        호가 스프레드가 넓을수록 미체결 가능성을 높입니다 (검증용).
+        Wider spread increases simulated no-fill probability (for validation) / 호가 스프레드가 넓을수록 미체결 가능성을 높입니다 (검증용).
 
-        Returns:
-            True면 체결 시도, False면 미체결 시뮬레이션
+        Returns / 반환값:
+            True to attempt fill, False to simulate no-fill / True면 체결 시도, False면 미체결 시뮬레이션
         """
         if spread_pct <= self.cfg.spread_fill_fail_threshold:
             return True
@@ -107,15 +109,15 @@ class OrderManager:
         quantity: int,
     ) -> Tuple[bool, Optional[TrackedOrder], str]:
         """
-        지정가 주문 제출.
+        Submit a limit order / 지정가 주문 제출.
 
-        Args:
-            ticker: 종목 코드
-            side: BUY / SELL
-            quantity: 수량
+        Args / 인자:
+            ticker: Ticker code / 종목 코드
+            side: BUY or SELL / BUY 또는 SELL
+            quantity: Quantity / 수량
 
-        Returns:
-            (성공 여부, TrackedOrder 또는 None, 메시지)
+        Returns / 반환값:
+            (success, TrackedOrder or None, message) / (성공 여부, TrackedOrder 또는 None, 메시지)
         """
         if quantity <= 0:
             return False, None, "quantity must be positive"
@@ -175,13 +177,13 @@ class OrderManager:
 
     def poll_order(self, tracked: TrackedOrder) -> TrackedOrder:
         """
-        주문 상태 폴링 및 체결 로그 기록.
+        Poll order status and log fills / 주문 상태 폴링 및 체결 로그 기록.
 
-        Args:
-            tracked: 추적 중인 주문
+        Args / 인자:
+            tracked: Order being tracked / 추적 중인 주문
 
-        Returns:
-            업데이트된 TrackedOrder
+        Returns / 반환값:
+            Updated TrackedOrder / 업데이트된 TrackedOrder
         """
         if not tracked.broker_order_no:
             tracked.status = "REJECTED"
@@ -220,7 +222,7 @@ class OrderManager:
         return tracked
 
     def poll_all_pending(self) -> List[TrackedOrder]:
-        """미체결 주문 일괄 폴링."""
+        """Poll all pending orders / 미체결 주문 일괄 폴링."""
         results = []
         for oid in list(self.pending_orders.keys()):
             tracked = self.pending_orders[oid]
@@ -229,7 +231,7 @@ class OrderManager:
         return results
 
     def cancel_pending(self, internal_id: str) -> Tuple[bool, str]:
-        """미체결 주문 취소."""
+        """Cancel a pending order / 미체결 주문 취소."""
         tracked = self.pending_orders.get(internal_id)
         if not tracked:
             return False, "order not found"

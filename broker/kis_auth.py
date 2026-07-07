@@ -1,6 +1,7 @@
 """
-kis_auth.py - 한국투자증권 OAuth 토큰 발급 및 자동 갱신
+kis_auth.py - KIS OAuth token issuance and refresh / OAuth 토큰 발급·갱신
 
+Paper-trading API only. Token valid ~24 hours.
 모의투자 API 전용. 토큰은 약 24시간 유효합니다.
 """
 
@@ -19,39 +20,39 @@ logger = logging.getLogger(__name__)
 
 
 class KISAuth:
-    """OAuth2 client_credentials 토큰 관리."""
+    """OAuth2 client_credentials token management / OAuth2 client_credentials 토큰 관리."""
 
     def __init__(self, cfg: Optional[BrokerLiveConfig] = None):
         """
-        Args:
-            cfg: 브로커 설정 (기본: broker_config)
+        Args / 인자:
+            cfg: Broker settings (default: broker_config) / 브로커 설정 (기본: broker_config)
         """
         self.cfg = cfg or broker_config
         self.access_token: Optional[str] = None
         self.token_expired_at: Optional[datetime] = None
 
     def _parse_expiry(self, expired_str: str) -> datetime:
-        """API 응답의 만료 시각 문자열을 datetime으로 변환."""
+        """Parse expiry timestamp string from API response into datetime / API 응답의 만료 시각 문자열을 datetime으로 변환."""
         for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S"):
             try:
                 return datetime.strptime(expired_str, fmt)
             except ValueError:
                 continue
-        # 파싱 실패 시 23시간 후 만료로 가정
+        # On parse failure, assume expiry in 23 hours / 파싱 실패 시 23시간 후 만료로 가정
         return datetime.now() + timedelta(hours=23)
 
     def is_token_valid(self) -> bool:
-        """토큰이 존재하고 만료 5분 전까지 유효한지 확인."""
+        """Check token exists and is valid until 5 minutes before expiry / 토큰이 존재하고 만료 5분 전까지 유효한지 확인."""
         if not self.access_token or not self.token_expired_at:
             return False
         return datetime.now() < (self.token_expired_at - timedelta(minutes=5))
 
     def authenticate(self) -> bool:
         """
-        Access Token을 발급받습니다.
+        Issue an access token / 액세스 토큰 발급.
 
-        Returns:
-            성공 여부
+        Returns / 반환값:
+            Whether issuance succeeded / 성공 여부
         """
         url = f"{self.cfg.base_url}/oauth2/tokenP"
         headers = {"Content-Type": "application/json"}
@@ -89,13 +90,13 @@ class KISAuth:
 
     def ensure_token(self) -> str:
         """
-        유효한 토큰을 반환. 필요 시 자동 갱신.
+        Return a valid token; refresh automatically if needed / 유효한 토큰을 반환. 필요 시 자동 갱신.
 
-        Returns:
-            access_token 문자열
+        Returns / 반환값:
+            access_token string / access_token 문자열
 
-        Raises:
-            RuntimeError: 인증 실패 시
+        Raises / 예외:
+            RuntimeError: On authentication failure / 인증 실패 시
         """
         if not self.is_token_valid():
             ok = self.authenticate()
@@ -107,13 +108,13 @@ class KISAuth:
 
     def get_auth_headers(self, tr_id: str) -> dict:
         """
-        API 요청용 공통 헤더 생성.
+        Build common API request headers / API 요청용 공통 헤더 생성.
 
-        Args:
-            tr_id: 거래 ID (모의투자 VTTC*, 실전 TTTC* — 본 패키지는 VTTC만 사용)
+        Args / 인자:
+            tr_id: Transaction ID (paper VTTC*; live TTTC* — this package uses VTTC only) / 거래 ID (모의투자 VTTC*, 실전 TTTC* — 본 패키지는 VTTC만 사용)
 
-        Returns:
-            HTTP 헤더 dict
+        Returns / 반환값:
+            HTTP headers dict / HTTP 헤더 dict
         """
         token = self.ensure_token()
         return {
@@ -126,7 +127,7 @@ class KISAuth:
         }
 
     def invalidate(self) -> None:
-        """토큰 캐시 무효화 (401 재시도용)."""
+        """Invalidate token cache (for 401 retry) / 토큰 캐시 무효화 (401 재시도용)."""
         self.access_token = None
         self.token_expired_at = None
         time.sleep(0.1)
